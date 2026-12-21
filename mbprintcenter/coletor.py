@@ -8,11 +8,13 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-from . import snmp, spooler_events, windows_printers
+from . import snmp, spooler_events, tinta_usb, usb_devices, windows_printers
 from .store import Store
 
 INTERVALO = 30  # segundos entre leituras do spooler/eventos
 INTERVALO_REDE = 120  # segundos entre leituras SNMP
+INTERVALO_TINTA_USB = 300  # segundos entre perguntas de tinta às Epson USB
+EPSON_VID = 0x04B8
 
 
 def porta_aberta(host: str, portas=(9100, 631, 80, 443), timeout: float = 1.0) -> bool:
@@ -39,6 +41,9 @@ class Coletor:
         self._acordar = threading.Event()
         self._thread: threading.Thread | None = None
         self._ultima_rede = 0.0
+        self._usb: list[dict] | None = None  # None = não deu para ler a USB
+        self._usb_tinta: dict[str, dict] = {}  # nome da impressora -> última leitura
+        self._ultima_tinta_usb: dict[str, float] = {}
 
     # ------------------------------------------------------------ ciclo
     def iniciar(self) -> None:
@@ -51,6 +56,7 @@ class Coletor:
 
     def atualizar_agora(self) -> None:
         self._ultima_rede = 0.0
+        self._ultima_tinta_usb.clear()
         self._acordar.set()
 
     def _loop(self) -> None:
@@ -69,15 +75,58 @@ class Coletor:
         self.store.gravar_eventos(novos)
         log = self.fonte.log_ativo()
 
+        try:
+            usb = self.fonte.usb()
+        except Exception:
+            usb = None
+
         agora = time.monotonic()
         if forcar_rede or agora - self._ultima_rede >= INTERVALO_REDE:
             self._ultima_rede = agora
             self._ler_rede(impressoras)
+        if usb is not None:
+            self._ler_tinta_usb(impressoras, usb, forcar_rede)
 
         with self._lock:
             self._impressoras = impressoras
+            self._usb = usb
             self._log_ativo = log
             self._ultima_leitura = datetime.now().strftime("%H:%M:%S")
+
+    def _ler_tinta_usb(self, impressoras: list[dict], usb: list[dict], forcar: bool, so: str | None = None) -> None:
+        """Pergunta a tinta às Epson USB paradas (sem trabalho na fila)."""
+        cfg = self.store.configs()
+        por_porta = {(d.get("porta") or "").upper(): d for d in usb}
+        agora = time.monotonic()
+        for p in impressoras:
+            if p["conexao"] != "usb" or (so and p["nome"] != so):
+                continue
+            if not cfg.get(p["nome"], {}).get("tinta_usb", 1):
+                continue
+            d = por_porta.get((p.get("porta") or "").upper())
+            if not d or d.get("vid") != EPSON_VID or p.get("trabalhos_na_fila"):
+                continue
+            if not forcar and agora - self._ultima_tinta_usb.get(p["nome"], -1e9) < INTERVALO_TINTA_USB:
+                continue
+            self._ultima_tinta_usb[p["nome"]] = agora
+            r = self.fonte.tinta_usb(d["caminho"])
+            r["lido_em"] = datetime.now().strftime("%d/%m %H:%M")
+            with self._lock:
+                antigo = self._usb_tinta.get(p["nome"])
+                # Se a leitura falhou, mantém os últimos níveis bons e mostra o erro.
+                if r.get("erro") and antigo and antigo.get("tintas"):
+                    r = {**antigo, "erro": r["erro"], "bruto": r.get("bruto", "")}
+                self._usb_tinta[p["nome"]] = r
+
+    def ler_tinta_agora(self, nome: str) -> dict:
+        with self._lock:
+            impressoras = list(self._impressoras)
+            usb = self._usb
+        if usb is None:
+            return {"erro": "não foi possível ler os dispositivos USB"}
+        self._ler_tinta_usb(impressoras, usb, True, so=nome)
+        with self._lock:
+            return dict(self._usb_tinta.get(nome) or {"erro": "esta impressora não é uma Epson USB livre agora (ou tem trabalho na fila)"})
 
     def _ler_rede(self, impressoras: list[dict]) -> None:
         cfg = self.store.configs()
@@ -109,6 +158,8 @@ class Coletor:
         with self._lock:
             impressoras = [dict(p) for p in self._impressoras]
             rede = dict(self._rede)
+            usb = list(self._usb) if self._usb is not None else None
+            usb_tinta = dict(self._usb_tinta)
             log = self._log_ativo
             ultima = self._ultima_leitura
         cfg = self.store.configs()
@@ -134,8 +185,49 @@ class Coletor:
                     p["descarte"] = [t for t in s.get("suprimentos", []) if t.get("tipo") == "descarte"]
                     p["contador_interno"] = s.get("contador_paginas")
                     p["modelo_rede"] = s.get("descricao") or ""
+            elif p["conexao"] == "usb" and usb is not None:
+                # Igual ao Painel de Controle: só está online se o aparelho estiver presente na USB.
+                d = next((x for x in usb if (x.get("porta") or "").upper() == (p.get("porta") or "").upper()), None)
+                p["online"] = d is not None
+                p["usb_presente"] = d is not None
+                if d:
+                    p["modelo_usb"] = " ".join(x for x in (d.get("fabricante"), d.get("modelo")) if x)
+                if d is None and "Offline" not in p["textos"]:
+                    p["textos"] = ["Desligada ou cabo USB desconectado"]
+                t = usb_tinta.get(p["nome"])
+                if t:
+                    if t.get("tintas"):
+                        p["tintas"] = t["tintas"]
+                    p["leitura_usb"] = {k: t.get(k) for k in ("status", "erro", "lido_em")}
+                    if d and t.get("status") and t["status"] not in ("Pronta",):
+                        p["textos"] = [t["status"]] + [x for x in p["textos"] if x != "Pronta"]
             else:
                 p["online"] = not p.get("offline")
+            p["ml_tanque"] = c.get("ml_tanque") or ""
+            p["tinta_usb"] = int(c.get("tinta_usb") if c.get("tinta_usb") is not None else 1)
+            p["rendimento_preto"] = int(c.get("rendimento_preto") or 0)
+            p["rendimento_cor"] = int(c.get("rendimento_cor") or 0)
+            p["limite_almofada"] = int(c.get("limite_almofada") or 0)
+            p["recarga_em"] = c.get("recarga_em") or ""
+            p["almofada_em"] = c.get("almofada_em") or ""
+            p["tinta_estimada"] = False
+            if not p["tintas"] and (p["rendimento_preto"] or p["rendimento_cor"]):
+                pag = self.store.paginas_desde(p["nome"], p["recarga_em"])
+                p["paginas_desde_recarga"] = pag
+                p["tinta_estimada"] = True
+
+                def resto(rend):
+                    return max(0, round(100 - pag * 100 / rend)) if rend else None
+
+                p["tintas"] = [
+                    {"cor": cor, "descricao": desc + " (estimado)", "percentual": resto(rend), "tipo": "tinta", "estimado": True}
+                    for cor, desc, rend in (("K", "Preto", p["rendimento_preto"]), ("C", "Ciano", p["rendimento_cor"]), ("M", "Magenta", p["rendimento_cor"]), ("Y", "Amarelo", p["rendimento_cor"]))
+                    if rend
+                ]
+            p["almofada"] = None
+            if p["limite_almofada"]:
+                pag = self.store.paginas_desde(p["nome"], p["almofada_em"])
+                p["almofada"] = {"paginas": pag, "limite": p["limite_almofada"], "percentual": min(100, round(pag * 100 / p["limite_almofada"]))}
             p["contagens"] = contagens.get(p["nome"]) or {k: dict(vazio) for k in ("dia", "semana", "mes")}
             p["fila"] = self.fonte.fila(p["nome"]) if p.get("trabalhos_na_fila") else []
             nome_exib = p["apelido"] or p["nome"]
@@ -147,8 +239,13 @@ class Coletor:
                         "nivel": "recarga",
                         "impressora": p["nome"],
                         "texto": f"{nome_exib}: {t['descricao'] or t['cor']} em {t['percentual']}%",
+                        "tipo_alerta": "tinta",
                         "tinta": p["tipo_tinta"],
                     }
+                )
+            if p["almofada"] and p["almofada"]["percentual"] >= 90:
+                alertas.append(
+                    {"nivel": "recarga", "impressora": p["nome"], "texto": f"{nome_exib}: almofada em {p['almofada']['percentual']}% ({p['almofada']['paginas']} de {p['almofada']['limite']} páginas)"}
                 )
             if not p["online"]:
                 alertas.append({"nivel": "offline", "impressora": p["nome"], "texto": f"{nome_exib} está offline"})
@@ -162,6 +259,18 @@ class Coletor:
                         {"nivel": "erro", "impressora": p["nome"], "texto": f"{nome_exib}: trabalho “{j['documento']}” com {j['status'].lower()}"}
                     )
 
+        sem_driver = []
+        if usb is not None:
+            portas_em_uso = {(p.get("porta") or "").upper() for p in impressoras}
+            vistos = set()
+            for d in usb:
+                if (d.get("porta") or "").upper() in portas_em_uso or d["raiz"] in vistos:
+                    continue
+                vistos.add(d["raiz"])
+                sem_driver.append({**{k: d.get(k) for k in ("porta", "fabricante", "modelo", "descricao", "vid", "pid")}, **usb_devices.link_driver(d.get("fabricante") or "", d.get("modelo") or "")})
+        if sem_driver:
+            alertas.insert(0, {"nivel": "aviso", "impressora": "", "texto": f"{len(sem_driver)} impressora(s) ligada(s) na USB sem driver instalado"})
+
         tot = {k: sum(p["contagens"][k]["paginas"] for p in impressoras) for k in ("dia", "semana", "mes")}
         erros_dia = sum(p["contagens"]["dia"]["erros"] + p["contagens"]["dia"]["cancelados"] for p in impressoras)
         return {
@@ -174,6 +283,8 @@ class Coletor:
                 "erros_dia": erros_dia,
                 "recarga": sum(1 for p in impressoras if p["precisa_recarga"]),
             },
+            "sem_driver": sem_driver,
+            "usb_ok": usb is not None,
             "log_ativo": log,
             "ultima_leitura": ultima,
             "computador": socket.gethostname(),
@@ -201,6 +312,14 @@ class FonteWindows:
 
     def alcancavel(self, ip):
         return porta_aberta(ip)
+
+    def usb(self):
+        if not usb_devices.IS_WINDOWS:
+            return None
+        return usb_devices.listar_usb()
+
+    def tinta_usb(self, caminho):
+        return tinta_usb.ler_status_epson(caminho)
 
     def pagina_teste(self, nome):
         windows_printers.imprimir_pagina_teste(nome)

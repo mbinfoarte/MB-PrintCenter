@@ -132,3 +132,10 @@ dialog::backdrop{background:rgba(0,0,0,.6);backdrop-filter:blur(3px)}
 .toast.on{opacity:1;transform:none}
 .hidden{display:none!important}
 .tela{display:flex;flex-direction:column;gap:22px}
+.nota-tinta{font-size:12px;color:var(--suave)}
+.tag-est{font-size:11px;font-weight:700;padding:1px 6px;border-radius:6px;border:1px dashed rgba(255,212,0,.6);color:var(--amarelo)}
+.almofada{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--suave);padding-top:4px}
+.barra.grossa{height:10px}
+.err{color:#FF8A8A}
+a.btn{text-decoration:none}
+.almofada{margin-top:6px}

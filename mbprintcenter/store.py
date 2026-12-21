@@ -34,7 +34,23 @@ CREATE TABLE IF NOT EXISTS config_impressora (
 CREATE TABLE IF NOT EXISTS meta (chave TEXT PRIMARY KEY, valor TEXT);
 """
 
-CAMPOS_CONFIG = ("apelido", "tipo_tinta", "alerta_min", "ip", "comunidade")
+CAMPOS_TEXTO = ("apelido", "tipo_tinta", "ip", "comunidade", "ml_tanque")
+CAMPOS_INT = {"alerta_min": (0, 100), "tinta_usb": (0, 1), "rendimento_preto": (0, 1_000_000), "rendimento_cor": (0, 1_000_000), "limite_almofada": (0, 10_000_000)}
+CAMPOS_CONFIG = CAMPOS_TEXTO + tuple(CAMPOS_INT)
+MARCAS = ("recarga_em", "almofada_em")
+
+# Colunas acrescentadas depois da v0.1 (o banco antigo é atualizado sozinho).
+COLUNAS_NOVAS = {
+    "tinta_usb": "INTEGER DEFAULT 1",
+    "ml_tanque": "TEXT DEFAULT ''",
+    "rendimento_preto": "INTEGER DEFAULT 0",
+    "rendimento_cor": "INTEGER DEFAULT 0",
+    "limite_almofada": "INTEGER DEFAULT 0",
+    "recarga_em": "TEXT DEFAULT ''",
+    "almofada_em": "TEXT DEFAULT ''",
+}
+PADRAO_CONFIG = {"apelido": "", "tipo_tinta": "", "alerta_min": 20, "ip": "", "comunidade": "public", "tinta_usb": 1,
+                 "ml_tanque": "", "rendimento_preto": 0, "rendimento_cor": 0, "limite_almofada": 0, "recarga_em": "", "almofada_em": ""}
 
 
 def pasta_dados() -> Path:
@@ -68,6 +84,10 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(ESQUEMA)
+        existentes = {r[1] for r in self._db.execute("PRAGMA table_info(config_impressora)")}
+        for col, tipo in COLUNAS_NOVAS.items():
+            if col not in existentes:
+                self._db.execute(f"ALTER TABLE config_impressora ADD COLUMN {col} {tipo}")
         self._db.commit()
 
     # ------------------------------------------------------------- meta
@@ -163,23 +183,47 @@ class Store:
             return {r["impressora"]: dict(r) for r in self._db.execute("SELECT * FROM config_impressora").fetchall()}
 
     def salvar_config(self, impressora: str, dados: dict) -> dict:
-        atual = self.configs().get(impressora) or {
-            "impressora": impressora, "apelido": "", "tipo_tinta": "", "alerta_min": 20, "ip": "", "comunidade": "public"
-        }
-        for k in CAMPOS_CONFIG:
+        atual = dict(PADRAO_CONFIG)
+        atual.update({k: v for k, v in (self.configs().get(impressora) or {}).items() if v is not None})
+        for k in CAMPOS_TEXTO:
             if k in dados:
-                v = dados[k]
-                if k == "alerta_min":
-                    v = max(0, min(100, int(v or 0)))
-                else:
-                    v = str(v or "").strip()[:120]
-                atual[k] = v
+                atual[k] = str(dados[k] or "").strip()[:120]
+        for k, (lo, hi) in CAMPOS_INT.items():
+            if k in dados:
+                try:
+                    v = int(str(dados[k]).strip() or 0)
+                except ValueError:
+                    v = 0
+                atual[k] = max(lo, min(hi, v))
         if not atual.get("comunidade"):
             atual["comunidade"] = "public"
+        self._gravar_config(impressora, atual)
+        return atual
+
+    def marcar(self, impressora: str, marca: str, quando: datetime | None = None) -> dict:
+        """Registra agora (ou `quando`) como data da recarga ou do reset da almofada."""
+        if marca not in MARCAS:
+            raise ValueError("marca inválida")
+        atual = dict(PADRAO_CONFIG)
+        atual.update({k: v for k, v in (self.configs().get(impressora) or {}).items() if v is not None})
+        atual[marca] = _utc(quando or datetime.now().astimezone())
+        self._gravar_config(impressora, atual)
+        return atual
+
+    def _gravar_config(self, impressora: str, c: dict) -> None:
+        cols = ("impressora",) + CAMPOS_CONFIG + MARCAS
+        valores = [impressora] + [c.get(k, PADRAO_CONFIG.get(k)) for k in cols[1:]]
         with self._lock:
             self._db.execute(
-                "INSERT OR REPLACE INTO config_impressora(impressora, apelido, tipo_tinta, alerta_min, ip, comunidade) VALUES(?,?,?,?,?,?)",
-                (impressora, atual["apelido"], atual["tipo_tinta"], atual["alerta_min"], atual["ip"], atual["comunidade"]),
+                f"INSERT OR REPLACE INTO config_impressora({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+                valores,
             )
             self._db.commit()
-        return atual
+
+    def paginas_desde(self, impressora: str, desde_utc: str) -> int:
+        with self._lock:
+            r = self._db.execute(
+                "SELECT COALESCE(SUM(paginas),0) FROM eventos WHERE impressora=? AND tipo='impresso' AND quando >= ?",
+                (impressora, desde_utc or ""),
+            ).fetchone()
+        return int(r[0] or 0)

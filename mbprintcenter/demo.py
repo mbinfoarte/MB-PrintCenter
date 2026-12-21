@@ -100,8 +100,40 @@ class FonteDemo:
     def alcancavel(self, ip):
         return ip in _TINTAS
 
+    def usb(self):
+        return [
+            {"caminho": r"\\?\usb#vid_04b8&pid_1186&mi_00#demo#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}", "porta": "USB001", "vid": 0x04B8, "pid": 0x1186,
+             "fabricante": "EPSON", "modelo": "L3250 Series", "descricao": "EPSON L3250 Series", "raiz": "demo-l3250"},
+            {"caminho": r"\\?\usb#vid_04a9&pid_1105#demo#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}", "porta": "USB002", "vid": 0x04A9, "pid": 0x1105,
+             "fabricante": "Canon", "modelo": "G3010 series", "descricao": "Canon G3010 series", "raiz": "demo-g3110"},
+            {"caminho": r"\\?\usb#vid_04b8&pid_1170#demo#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}", "porta": "USB003", "vid": 0x04B8, "pid": 0x1170,
+             "fabricante": "EPSON", "modelo": "L1300 Series", "descricao": "EPSON L1300 Series", "raiz": "demo-l1300"},
+        ]
+
+    def tinta_usb(self, caminho):
+        if "04b8&pid_1186" not in caminho:
+            return {"tintas": [], "status": None, "erro": "sem resposta", "bruto": ""}
+        return {
+            "status": "Pronta", "erro": None, "bruto": "",
+            "tintas": [
+                {"cor": c, "descricao": d, "percentual": v, "tipo": "tinta"}
+                for c, d, v in (("K", "Preto", 58), ("C", "Ciano", 70), ("M", "Magenta", 15), ("Y", "Amarelo", 44))
+            ],
+        }
+
     def pagina_teste(self, nome):
         pass
 
     def ativar_log(self):
         pass
+
+
+def configurar_demo(store) -> None:
+    """Cadastro de exemplo para a demonstração mostrar todas as barras."""
+    from datetime import datetime, timedelta
+
+    store.salvar_config("EPSON L3250 Series", {"apelido": "Epson do balcão", "tipo_tinta": "Corante (dye)", "ml_tanque": "65 ml cada cor", "limite_almofada": 6000})
+    store.marcar("EPSON L3250 Series", "almofada_em", datetime.now().astimezone() - timedelta(days=40))
+    store.salvar_config("Canon G3110 series", {"tipo_tinta": "Pigmentada (preto) + corante (cores)", "ml_tanque": "135 ml preto · 70 ml cores", "rendimento_preto": 6000, "rendimento_cor": 7000, "limite_almofada": 5000})
+    store.marcar("Canon G3110 series", "recarga_em", datetime.now().astimezone() - timedelta(days=30))
+    store.salvar_config("EPSON WF-C5710 Series", {"tipo_tinta": "Pigmentada", "ip": "192.168.0.25"})

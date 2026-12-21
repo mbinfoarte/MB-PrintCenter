@@ -2,16 +2,21 @@
 
 Gerenciador das impressoras da loja, para Windows 10 e 11.
 
-## O que a versão 0.1 faz
+## O que a versão 0.2 faz
 
-- Lista as impressoras instaladas no computador, com status **online/offline** e se é **USB** (porta) ou **rede** (IP).
+- Lista as impressoras instaladas no computador, com status **online/offline** e se é **USB** (porta) ou **rede** (IP). Impressora USB desligada ou com cabo solto aparece **offline**, como no Painel de Controle.
+- **Tinta das Epson pela USB**: pergunta o status (@BDC ST2) à própria impressora pelo canal de controle IEEE 1284.4, só quando ela está parada. Só leitura, usando a biblioteca aberta `epson-usb` (MIT).
+- **Tinta estimada** por rendimento do tanque (páginas) para as impressoras que não informam, com capacidade em ml e botão "Recarga feita".
+- **Barra da almofada** de 0 a 100% pelas páginas impressas desde o último reset, com limite informado por impressora.
+- **Impressoras sem driver**: mostra o que está ligado na USB sem driver, com o modelo informado pela impressora e o link do site oficial de drivers.
+- **Salvar diagnóstico**: grava num arquivo a leitura completa (inclui a resposta crua da impressora) para suporte.
 - **Conta as impressões** por impressora (hoje, semana, mês), com trabalhos que deram **erro** ou foram **cancelados**. A contagem vem do registro de impressões do Windows (log `PrintService/Operational`, eventos 307, 310 e 372).
 - **Nível de tinta/toner** das impressoras de rede que informam por SNMP (padrão Printer-MIB), com alerta de recarga abaixo do mínimo escolhido.
 - Cadastro por impressora: apelido, **tipo de tinta** (aparece no alerta para não misturar), alerta mínimo e IP.
 - Fila de impressão ao vivo e botão para a página de teste do próprio Windows.
 - Modo demonstração (`--demo`) com dados de exemplo.
 
-Fica para as próximas versões: nível de tinta pela USB, contagem por tipo de papel e estoque, perfis de impressão, leitura de almofada e integração com o ArtSys.
+Fica para as próximas versões: tinta pela USB nas Canon (a maioria das MegaTank não mede o tanque), leitura real do contador da almofada, contagem por tipo de papel e estoque, perfis de impressão e integração com o ArtSys.
 
 O programa **não** inclui nem chama Adjustment Program, Service Tool, keygen ou qualquer ferramenta com licença contornada.
 
@@ -44,6 +49,8 @@ Cada envio para `main` roda o GitHub Actions em Windows: testes, diagnóstico re
 |---|---|
 | `mbprintcenter/windows_printers.py` | Impressoras, portas, status e fila (spooler do Windows) |
 | `mbprintcenter/spooler_events.py` | Registro de impressões do Windows |
+| `mbprintcenter/usb_devices.py` | Impressoras presentes na USB, porta e modelo (IEEE 1284 ID) |
+| `mbprintcenter/tinta_usb.py` | Status e tinta das Epson pela USB |
 | `mbprintcenter/snmp.py` | Leitura de tinta e contador pela rede (SNMP v2c, só leitura) |
 | `mbprintcenter/store.py` | Banco SQLite local |
 | `mbprintcenter/coletor.py` | Junta tudo e monta os alertas |

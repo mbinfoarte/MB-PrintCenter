@@ -146,6 +146,17 @@ def criar_handler(app: App):
                         return self._json({"erro": "impressora desconhecida"}, 400)
                     app.coletor.fonte.pagina_teste(nome)
                     return self._json({"ok": True})
+                if url.path == "/api/marcar":
+                    nome = str(corpo.get("impressora") or "")
+                    if not nome:
+                        return self._json({"erro": "impressora não informada"}, 400)
+                    salvo = app.coletor.store.marcar(nome, str(corpo.get("marca") or ""))
+                    return self._json({"ok": True, "config": salvo})
+                if url.path == "/api/ler-tinta":
+                    return self._json(app.coletor.ler_tinta_agora(str(corpo.get("impressora") or "")))
+                if url.path == "/api/salvar-diagnostico":
+                    caminho = salvar_diagnostico(app.coletor, str(corpo.get("impressora") or ""))
+                    return self._json({"ok": True, "arquivo": str(caminho)})
                 if url.path == "/api/ativar-log":
                     app.coletor.fonte.ativar_log()
                     return self._json({"ok": True})
@@ -158,6 +169,32 @@ def criar_handler(app: App):
             return self._json({"erro": "não encontrado"}, 404)
 
     return Handler
+
+
+def salvar_diagnostico(coletor: Coletor, impressora: str) -> Path:
+    """Grava num arquivo tudo o que o programa sabe (inclui a resposta crua da impressora) e abre a pasta."""
+    from datetime import datetime
+
+    estado = coletor.estado()
+    with coletor._lock:
+        usb_tinta = dict(coletor._usb_tinta)
+        usb = coletor._usb
+    dados = {
+        "versao": __version__,
+        "quando": datetime.now().isoformat(timespec="seconds"),
+        "impressora": impressora,
+        "estado": estado,
+        "usb": usb,
+        "leituras_usb": usb_tinta,
+    }
+    pasta = pasta_dados() / "diagnosticos"
+    pasta.mkdir(parents=True, exist_ok=True)
+    nome = "".join(c if c.isalnum() else "_" for c in (impressora or "geral"))[:40]
+    arquivo = pasta / f"diagnostico-{nome}-{datetime.now():%Y%m%d-%H%M%S}.json"
+    arquivo.write_text(json.dumps(dados, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    if sys.platform == "win32":
+        subprocess.Popen(["explorer.exe", "/select,", str(arquivo)])
+    return arquivo
 
 
 # ------------------------------------------------------------------ janela
@@ -250,6 +287,10 @@ def main(argv: list[str] | None = None) -> int:
         from .demo import FonteDemo
 
         store = Store(pasta_dados() / "demo.db")
+        if not store.configs():
+            from .demo import configurar_demo
+
+            configurar_demo(store)
         coletor = Coletor(store, FonteDemo())
     else:
         coletor = Coletor(Store())

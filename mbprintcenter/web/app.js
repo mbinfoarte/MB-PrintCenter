@@ -93,18 +93,45 @@ function statusHtml(p) {
   return `<span class="status on"><i></i>Online</span>`;
 }
 
-function tanquesHtml(p) {
-  if (!p.tintas || !p.tintas.length) {
-    const motivo = p.conexao === "rede" ? (p.ip ? "Impressora não informou o nível pela rede" : "Informe o IP em Configurar para ler a tinta") : "Nível de tinta pela USB chega numa próxima versão";
-    return `<div class="sem-tinta">${motivo}</div>`;
+function motivoSemTinta(p) {
+  if (p.conexao === "rede") return p.ip ? "A impressora não informou o nível pela rede." : "Informe o IP em Configurar para ler a tinta.";
+  if (p.conexao === "usb") {
+    if (!p.online) return "Ligue a impressora para ler a tinta.";
+    const l = p.leitura_usb;
+    if (l && l.erro) return "Não consegui ler a tinta pela USB. Informe o rendimento do tanque em Configurar para ver o estimado.";
+    if (/epson/i.test(p.nome + " " + p.driver + " " + (p.modelo_usb || ""))) return "Lendo a tinta pela USB…";
+    return "Esta marca não informa a tinta pela USB. Informe o rendimento do tanque em Configurar para ver o estimado.";
   }
-  return `<div class="tanques">${p.tintas
-    .map((t) => {
-      const pct = t.percentual;
-      const baixo = pct != null && pct <= p.alerta_min;
-      return `<div class="tanque" title="${esc(t.descricao)}"><b style="color:${t.cor === "K" ? "#DDD" : corDe(t.cor)}">${esc(t.cor)}</b><div class="barra"><span style="width:${pct ?? 0}%;background:${barraDe(t.cor)};${baixo ? "box-shadow:0 0 8px #FF5A5A" : ""}"></span></div><span style="${baixo ? "color:#FF8A8A;font-weight:700" : ""}">${pct == null ? "?" : pct + "%"}</span></div>`;
-    })
-    .join("")}</div>`;
+  return "Informe o rendimento do tanque em Configurar para ver o estimado.";
+}
+
+function tanquesHtml(p) {
+  let html = "";
+  if (!p.tintas || !p.tintas.length) {
+    html = `<div class="sem-tinta">${motivoSemTinta(p)}</div>`;
+  } else {
+    html = `<div class="tanques">${p.tintas
+      .map((t) => {
+        const pct = t.percentual;
+        const baixo = pct != null && pct <= p.alerta_min;
+        return `<div class="tanque" title="${esc(t.descricao)}"><b style="color:${t.cor === "K" ? "#DDD" : corDe(t.cor)}">${esc(t.cor)}</b><div class="barra"><span style="width:${pct ?? 0}%;background:${barraDe(t.cor)};${baixo ? "box-shadow:0 0 8px #FF5A5A" : ""}"></span></div><span style="${baixo ? "color:#FF8A8A;font-weight:700" : ""}">${pct == null ? "?" : pct + "%"}</span></div>`;
+      })
+      .join("")}</div>`;
+    const notas = [];
+    if (p.tinta_estimada) notas.push(`<span class="tag-est">estimado</span> por páginas desde a recarga`);
+    if (p.ml_tanque) notas.push(`Tanque: ${esc(p.ml_tanque)}`);
+    if (notas.length) html += `<div class="nota-tinta">${notas.join(" · ")}</div>`;
+  }
+  return html + almofadaHtml(p);
+}
+
+function almofadaHtml(p) {
+  const a = p.almofada;
+  if (!a) return "";
+  const cor = a.percentual >= 90 ? "#FF5A5A" : a.percentual >= 75 ? "#FFD400" : "#39E58C";
+  return `<div class="almofada"><div class="linha"><span>Almofada</span><span style="color:${cor};font-weight:700">${a.percentual}%</span></div>
+    <div class="barra grossa"><span style="width:${a.percentual}%;background:linear-gradient(90deg,#39E58C,${cor});box-shadow:0 0 8px ${cor}"></span></div>
+    <div class="nota-tinta">${num(a.paginas)} de ${num(a.limite)} páginas desde o último reset</div></div>`;
 }
 
 /* ------------------------------------------------------------ visão geral */
@@ -134,8 +161,8 @@ function renderGeral() {
     al.push(`<div class="alerta aviso"><b>Registro de impressões desligado.</b><span>Sem ele o contador não funciona.</span><a href="#" data-ir="sobre" style="margin-left:auto;font-weight:700">Ligar agora</a></div>`);
   }
   for (const a of e.alertas) {
-    const titulo = { recarga: "Recarga necessária", erro: "Erro", offline: "Offline" }[a.nivel] || "";
-    al.push(`<div class="alerta ${a.nivel}"><b>${titulo}</b><span>${esc(a.texto)}</span>${a.tinta ? `<span class="tag-tinta">tinta ${esc(a.tinta)}</span>` : ""}<a href="#" data-abrir="${esc(a.impressora)}" style="margin-left:auto;font-weight:700">Abrir</a></div>`);
+    const titulo = { recarga: /almofada/.test(a.texto) ? "Almofada" : "Recarga necessária", erro: "Erro", offline: "Offline", aviso: "Sem driver" }[a.nivel] || "";
+    al.push(`<div class="alerta ${a.nivel}"><b>${titulo}</b><span>${esc(a.texto)}</span>${a.tinta ? `<span class="tag-tinta">tinta ${esc(a.tinta)}</span>` : ""}${a.impressora ? `<a href="#" data-abrir="${esc(a.impressora)}" style="margin-left:auto;font-weight:700">Abrir</a>` : `<a href="#" data-ir="semdriver" style="margin-left:auto;font-weight:700">Ver</a>`}</div>`);
   }
   $("#alertas").innerHTML = al.join("");
 
@@ -197,6 +224,19 @@ function abrirDetalhe(nome) {
       <tr><td>Com erro</td><td class="num err">${c.dia.erros}</td><td class="num err">${c.semana.erros}</td><td class="num err">${c.mes.erros}</td></tr>
       <tr><td>Cancelados</td><td class="num">${c.dia.cancelados}</td><td class="num">${c.semana.cancelados}</td><td class="num">${c.mes.cancelados}</td></tr>
     </tbody></table>
+    <div class="vidro painel" style="display:flex;flex-direction:column;gap:10px">
+      <h2 style="margin:0">Tinta e almofada</h2>
+      ${p.leitura_usb ? `<div class="nota-tinta">Leitura pela USB: ${p.leitura_usb.erro ? `<span class="err">falhou (${esc(p.leitura_usb.erro).slice(0, 160)})</span>` : "ok"}${p.leitura_usb.lido_em ? " · " + esc(p.leitura_usb.lido_em) : ""}</div>` : ""}
+      <div class="acoes">
+        ${p.conexao === "usb" ? `<button class="btn" id="d-ler">Ler tinta agora</button>` : ""}
+        ${p.rendimento_preto || p.rendimento_cor ? `<button class="btn" id="d-recarga">Recarga feita</button>` : ""}
+        ${p.limite_almofada ? `<button class="btn" id="d-almofada">Reset da almofada feito</button>` : ""}
+        <button class="btn" id="d-diag">Salvar diagnóstico</button>
+      </div>
+      ${!p.limite_almofada && !p.rendimento_preto && !p.rendimento_cor ? `<div class="nota-tinta">Em Configurar, informe o limite da almofada e o rendimento do tanque para ver as barras.</div>` : ""}
+      ${p.recarga_em ? `<div class="nota-tinta">Última recarga marcada: ${dataLocal(p.recarga_em)}</div>` : ""}
+      ${p.almofada_em ? `<div class="nota-tinta">Último reset da almofada: ${dataLocal(p.almofada_em)}</div>` : ""}
+    </div>
     <div><h2>Fila agora</h2>${fila}</div>
     <div class="acoes">
       <button class="btn cheio" id="d-teste">Imprimir página de teste do Windows</button>
@@ -211,8 +251,41 @@ function abrirDetalhe(nome) {
     if (!confirmarTeste(p)) return;
     try { await api("/api/teste", { impressora: p.nome }); toast("Página de teste enviada"); } catch (err) { toast("Não deu: " + err.message); }
   };
-  $("#dlg").showModal();
+  duploClique("#d-recarga", "Clique de novo: tanques cheios agora", async () => { await api("/api/marcar", { impressora: p.nome, marca: "recarga_em" }); toast("Recarga registrada"); await recarregarDetalhe(p.nome); });
+  duploClique("#d-almofada", "Clique de novo: zerar a barra da almofada", async () => { await api("/api/marcar", { impressora: p.nome, marca: "almofada_em" }); toast("Reset registrado"); await recarregarDetalhe(p.nome); });
+  const ler = $("#d-ler");
+  if (ler) ler.onclick = async () => {
+    ler.disabled = true; ler.textContent = "Lendo…";
+    try { const r = await api("/api/ler-tinta", { impressora: p.nome }); toast(r.erro ? "Não deu: " + r.erro.slice(0, 80) : "Tinta lida"); } catch (e) { toast(e.message); }
+    await recarregarDetalhe(p.nome);
+  };
+  $("#d-diag").onclick = async () => {
+    try { const r = await api("/api/salvar-diagnostico", { impressora: p.nome }); toast("Salvo: " + r.arquivo.split(/[\\/]/).pop()); } catch (e) { toast(e.message); }
+  };
+  if (!$("#dlg").open) $("#dlg").showModal();
 }
+
+async function recarregarDetalhe(nome) {
+  await carregar();
+  abrirDetalhe(nome);
+}
+
+function duploClique(sel, aviso, acao) {
+  const b = $(sel);
+  if (!b) return;
+  const original = b.textContent;
+  b.onclick = async () => {
+    if (!b.dataset.confirma) {
+      b.dataset.confirma = "1"; b.textContent = aviso;
+      setTimeout(() => { delete b.dataset.confirma; b.textContent = original; }, 4000);
+      return;
+    }
+    delete b.dataset.confirma; b.disabled = true;
+    try { await acao(); } catch (e) { toast(e.message); }
+  };
+}
+
+const dataLocal = (utc) => new Date(utc + "Z").toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
 function confirmarTeste(p) {
   // Confirmação dentro da própria janela, sem diálogo do navegador.
@@ -275,6 +348,11 @@ function renderConfig(forcar) {
         <label>Tipo de tinta<input name="tipo_tinta" value="${esc(p.tipo_tinta)}" placeholder="ex.: pigmentada, corante, sublimática" list="tintas"></label>
         <label>Alerta de recarga (%)<input name="alerta_min" type="number" min="0" max="100" value="${p.alerta_min}"></label>
         ${p.conexao === "rede" ? `<label>IP da impressora<input name="ip" value="${esc(p.ip || "")}" placeholder="192.168.0.25"></label>` : ""}
+        <label>Capacidade dos tanques<input name="ml_tanque" value="${esc(p.ml_tanque)}" placeholder="ex.: 65 ml cada cor"></label>
+        <label>Rendimento do preto (páginas)<input name="rendimento_preto" type="number" min="0" value="${p.rendimento_preto || ""}" placeholder="ex.: 4500"></label>
+        <label>Rendimento das cores (páginas)<input name="rendimento_cor" type="number" min="0" value="${p.rendimento_cor || ""}" placeholder="ex.: 7500"></label>
+        <label>Limite da almofada (páginas)<input name="limite_almofada" type="number" min="0" value="${p.limite_almofada || ""}" placeholder="ex.: 6000"></label>
+        ${p.conexao === "usb" ? `<label style="flex-direction:row;align-items:center;gap:8px"><input type="hidden" name="tinta_usb" value="0"><input type="checkbox" name="tinta_usb" value="1" ${p.tinta_usb ? "checked" : ""} style="min-height:auto;width:18px;height:18px">Ler tinta pela USB (Epson)</label>` : ""}
         <button class="btn cheio" type="submit">Salvar</button>
       </div>
     </form>`)
@@ -291,6 +369,28 @@ function renderConfig(forcar) {
       } catch (err) { toast("Erro ao salvar: " + err.message); }
     };
   });
+}
+
+/* ------------------------------------------------------------ sem driver */
+function renderSemDriver() {
+  const e = ESTADO;
+  const lista = e.sem_driver || [];
+  if (!e.usb_ok) {
+    $("#lista-sem-driver").innerHTML = `<div class="vazio vidro">Não foi possível consultar a USB neste computador.</div>`;
+    return;
+  }
+  if (!lista.length) {
+    $("#lista-sem-driver").innerHTML = `<div class="vazio vidro">Todas as impressoras ligadas na USB já têm driver instalado.</div>`;
+    return;
+  }
+  $("#lista-sem-driver").innerHTML = lista
+    .map((d) => `
+    <div class="vidro painel linha">
+      <div><div class="nome-imp">${esc([d.fabricante, d.modelo].filter(Boolean).join(" ") || d.descricao || "Impressora desconhecida")}</div>
+      <div class="apelido">Porta ${esc(d.porta || "?")} · USB ${d.vid != null ? d.vid.toString(16).padStart(4, "0").toUpperCase() : "?"}:${d.pid != null ? d.pid.toString(16).padStart(4, "0").toUpperCase() : "?"}</div></div>
+      ${d.url ? `<a class="btn cheio" href="${esc(d.url)}" target="_blank" rel="noopener">Abrir drivers no site da ${esc(d.site)}</a>` : `<span class="sem-tinta">Procure o driver no site oficial do fabricante.</span>`}
+    </div>`)
+    .join("") + `<p class="desc">No site, procure pelo modelo acima, baixe o driver oficial e instale. Depois de instalar, a impressora aparece na Visão geral.</p>`;
 }
 
 /* ------------------------------------------------------------ diagnóstico */
@@ -328,6 +428,7 @@ function render() {
   else if (TELA === "impressoes") renderImpressoes().catch(() => {});
   else if (TELA === "config") renderConfig(false);
   else if (TELA === "sobre") renderSobre();
+  else if (TELA === "semdriver") renderSemDriver();
 }
 
 async function carregar() {
@@ -340,7 +441,7 @@ async function carregar() {
       carregar.feito = true;
       const h = decodeURIComponent(location.hash.slice(1));
       if (h.startsWith("detalhe:")) abrirDetalhe(h.slice(8));
-      else if (["geral", "impressoes", "config", "sobre"].includes(h)) irPara(h);
+      else if (["geral", "impressoes", "config", "sobre", "semdriver"].includes(h)) irPara(h);
     }
   } catch (e) {
     $("#col-tit").textContent = "Sem conexão com o coletor";

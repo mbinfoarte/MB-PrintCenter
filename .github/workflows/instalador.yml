@@ -34,6 +34,8 @@ jobs:
           $d = Get-Content diag-fonte.json -Raw | ConvertFrom-Json
           if (-not $d.ok) { Get-Content diag-fonte.json; throw "diagnóstico falhou" }
           "Impressoras encontradas: $($d.estado.resumo.total)"
+          python -c "from mbprintcenter import usb_devices as u; print('USB:', u.listar_usb())"
+          if (-not $d.estado.usb_ok) { throw "leitura de dispositivos USB falhou" }
 
       - name: Versão
         id: versao
@@ -47,6 +49,7 @@ jobs:
           pyinstaller --noconfirm --clean --noconsole --name MBPrintCenter
           --icon assets/icone.ico
           --add-data "mbprintcenter/web;mbprintcenter/web"
+          --collect-submodules epson_usb
           run.py
 
       - name: Testar o .exe empacotado
@@ -56,6 +59,7 @@ jobs:
           Start-Process $exe -ArgumentList "--diagnostico", "$PWD\diag-exe.json" -Wait
           $d = Get-Content diag-exe.json -Raw | ConvertFrom-Json
           if (-not $d.ok) { Get-Content diag-exe.json; throw "diagnóstico do .exe falhou" }
+          if (-not $d.estado.usb_ok) { throw "o .exe não conseguiu ler a USB" }
           $p = Start-Process $exe -ArgumentList "--sem-janela", "--porta", "47640" -PassThru
           Start-Sleep -Seconds 8
           $ping = Invoke-RestMethod http://127.0.0.1:47640/api/ping
