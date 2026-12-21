@@ -77,6 +77,8 @@ jobs:
           Start-Process $exe -ArgumentList "--diagnostico", "$PWD\diag-exe.json" -Wait
           $d = Get-Content diag-exe.json -Raw | ConvertFrom-Json
           if (-not $d.ok) { Get-Content diag-exe.json; throw "diagnóstico do .exe falhou" }
+          if ($d.http.estado.status -ne 200) { Get-Content diag-exe.json; throw "a tela não conseguiu ler /api/estado no .exe" }
+          if ($d.http.estado.todas -lt 1) { Get-Content diag-exe.json; throw "o .exe não listou a impressora de teste pelo caminho da tela" }
           if (-not $d.estado.usb_ok) { throw "o .exe não conseguiu ler a USB" }
           $p = Start-Process $exe -ArgumentList "--sem-janela", "--porta", "47640" -PassThru
           Start-Sleep -Seconds 8

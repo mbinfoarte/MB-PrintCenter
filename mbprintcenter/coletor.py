@@ -202,6 +202,39 @@ class Coletor:
 
     # ----------------------------------------------------------- estado
     def estado(self) -> dict:
+        """Nunca falha: se algo quebrar, devolve ao menos a lista do Windows e o erro."""
+        try:
+            return self._estado()
+        except Exception as e:
+            log.exception("erro ao montar o estado")
+            with self._lock:
+                todas = [{k: x.get(k) for k in ("nome", "porta", "driver", "conexao")} for x in self._todas]
+                ultima = self._ultima_leitura
+                erros = list(self._erros.values())
+            vazio = {k: {"paginas": 0, "trabalhos": 0, "erros": 0, "cancelados": 0} for k in ("dia", "semana", "mes")}
+            impressoras = []
+            for x in self._todas:
+                if x.get("conexao") == "virtual":
+                    continue
+                impressoras.append({**x, "online": not x.get("offline"), "tintas": [], "fila": [], "contagens": vazio,
+                                    "precisa_recarga": False, "almofada": None, "alerta_min": 20,
+                                    "apelido": "", "tipo_tinta": "", "ml_tanque": "", "textos": x.get("textos") or []})
+            return {
+                "impressoras": impressoras,
+                "alertas": [],
+                "resumo": {"total": len(impressoras), "online": sum(1 for p in impressoras if p["online"]),
+                           "paginas": {"dia": 0, "semana": 0, "mes": 0}, "erros_dia": 0, "recarga": 0},
+                "sem_driver": [],
+                "todas_impressoras": todas,
+                "erros": erros + [f"montar a tela: {type(e).__name__}: {e}"],
+                "usb_ok": False,
+                "log_ativo": None,
+                "ultima_leitura": ultima,
+                "computador": socket.gethostname(),
+                "ultimo_erro": "",
+            }
+
+    def _estado(self) -> dict:
         with self._lock:
             impressoras = [dict(p) for p in self._impressoras]
             rede = dict(self._rede)

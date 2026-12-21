@@ -55,12 +55,17 @@ def criar_handler(app: App):
     class Handler(BaseHTTPRequestHandler):
         server_version = "MBPrintCenter"
 
-        def log_message(self, *args):  # silencioso
+        def log_message(self, formato, *args):  # vai para o arquivo de log, sem console
+            log.debug("http %s", formato % args)
+
+        def log_error(self, formato, *args):
+            log.warning("http %s", formato % args)
             pass
 
         # --------------------------------------------------------- util
         def _json(self, dados, status=200):
-            corpo = json.dumps(dados, ensure_ascii=False, default=str).encode("utf-8")
+            # ensure_ascii=True: um nome com caractere estranho vindo do Windows não quebra a resposta.
+            corpo = json.dumps(dados, ensure_ascii=True, default=str).encode("ascii")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -82,7 +87,19 @@ def criar_handler(app: App):
 
         # ---------------------------------------------------------- GET
         def do_GET(self):
+            try:
+                return self._get()
+            except Exception as e:
+                # Nunca derruba a conexão sem resposta: a tela mostra o erro.
+                log.exception("erro em GET %s", self.path)
+                try:
+                    return self._json({"erro": f"{type(e).__name__}: {e}", "detalhe": traceback.format_exc()[-3000:]}, 500)
+                except Exception:
+                    return None
+
+        def _get(self):
             if not self._host_ok():
+                log.warning("host recusado: %r", self.headers.get("Host"))
                 return self._json({"erro": "host"}, 403)
             url = urlparse(self.path)
             q = parse_qs(url.query)
@@ -90,6 +107,7 @@ def criar_handler(app: App):
             if url.path == "/api/ping":
                 return self._json({"ok": True, "app": "MBPrintCenter", "versao": __version__})
             if url.path.startswith("/api/") and self.headers.get("X-MB-Token") != app.token:
+                log.warning("token recusado em %s", url.path)
                 return self._json({"erro": "token"}, 403)
             if url.path == "/api/estado":
                 return self._json(app.coletor.estado())
@@ -170,7 +188,8 @@ def criar_handler(app: App):
                         threading.Timer(0.3, app.janela.destroy).start()
                     return None
             except Exception as e:
-                return self._json({"erro": str(e)}, 500)
+                log.exception("erro em POST %s", self.path)
+                return self._json({"erro": f"{type(e).__name__}: {e}", "detalhe": traceback.format_exc()[-3000:]}, 500)
             return self._json({"erro": "não encontrado"}, 404)
 
     return Handler
@@ -247,11 +266,87 @@ def ja_rodando(porta: int) -> bool:
 # -------------------------------------------------------------- diagnóstico
 
 
-def diagnostico(arquivo: str, demo: bool) -> int:
-    """Lê tudo uma vez e grava um JSON (usado no teste automático e para suporte)."""
-    resultado: dict = {"versao": __version__, "plataforma": sys.platform}
+def pasta_area_de_trabalho() -> Path:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, buf) == 0 and buf.value:
+                return Path(buf.value)
+        except Exception:
+            pass
+    return Path.home() / "Desktop"
+
+
+def testar_http(coletor: Coletor) -> dict:
+    """Sobe o servidor numa porta livre e faz o mesmo caminho da tela: página, depois /api/estado."""
+    res: dict = {}
+    app = App(coletor, 0)
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), criar_handler(app))
+    app.porta = servidor.server_address[1]
+    servidor.RequestHandlerClass = criar_handler(app)
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{app.porta}"
+    sem_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        store = Store(Path(arquivo).with_suffix(".db"))
+        for nome, caminho, cab in (
+            ("pagina", "/", {}),
+            ("ping", "/api/ping", {}),
+            ("estado", "/api/estado", {"X-MB-Token": app.token}),
+        ):
+            t0 = time.monotonic()
+            try:
+                with sem_proxy.open(urllib.request.Request(base + caminho, headers=cab), timeout=60) as r:
+                    corpo = r.read()
+                    res[nome] = {"status": r.status, "bytes": len(corpo), "segundos": round(time.monotonic() - t0, 2)}
+                    if nome == "estado":
+                        e = json.loads(corpo)
+                        res[nome]["impressoras"] = len(e.get("impressoras", []))
+                        res[nome]["todas"] = len(e.get("todas_impressoras", []))
+            except Exception as ex:
+                det = ""
+                if hasattr(ex, "read"):
+                    try:
+                        det = ex.read().decode("utf-8", "replace")[:3000]
+                    except Exception:
+                        pass
+                res[nome] = {"erro": f"{type(ex).__name__}: {ex}", "detalhe": det, "segundos": round(time.monotonic() - t0, 2)}
+    finally:
+        servidor.shutdown()
+    return res
+
+
+def quem_esta_na_porta(porta: int) -> dict:
+    try:
+        sem_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with sem_proxy.open(f"http://127.0.0.1:{porta}/api/ping", timeout=2) as r:
+            return {"responde": True, "resposta": r.read().decode("utf-8", "replace")[:300]}
+    except Exception as e:
+        return {"responde": False, "erro": f"{type(e).__name__}: {e}"}
+
+
+def diagnostico(arquivo: str, demo: bool) -> int:
+    """Lê tudo uma vez e grava um JSON (usado no teste automático e para suporte).
+
+    Com ARQUIVO = "area-de-trabalho", grava na Área de Trabalho e abre no Bloco de Notas."""
+    import tempfile
+
+    abrir = arquivo.lower() in ("area-de-trabalho", "desktop")
+    if abrir:
+        from datetime import datetime
+
+        arquivo = str(pasta_area_de_trabalho() / f"MBPrintCenter-diagnostico-{datetime.now():%Y%m%d-%H%M%S}.json")
+    resultado: dict = {
+        "versao": __version__,
+        "plataforma": sys.platform,
+        "windows": " ".join(str(x) for x in (sys.getwindowsversion() if sys.platform == "win32" else ())),
+        "proxy": {k: v for k, v in os.environ.items() if "proxy" in k.lower()},
+        "porta_padrao": quem_esta_na_porta(PORTA_PADRAO),
+    }
+    try:
+        db = Path(tempfile.mkdtemp(prefix="mbpc-diag-")) / "diag.db"
+        store = Store(db)
         fonte = None
         if demo:
             from .demo import FonteDemo
@@ -260,12 +355,19 @@ def diagnostico(arquivo: str, demo: bool) -> int:
         c = Coletor(store, fonte)
         c.ler_uma_vez(forcar_rede=True)
         resultado["estado"] = c.estado()
+        resultado["http"] = testar_http(c)
         resultado["janela_nativa"] = testar_janela_nativa()
         resultado["ok"] = True
     except Exception:
         resultado["ok"] = False
         resultado["erro"] = traceback.format_exc()
+    try:
+        resultado["log_recente"] = (pasta_dados() / "mbprintcenter.log").read_text(encoding="utf-8", errors="replace")[-8000:]
+    except Exception:
+        pass
     Path(arquivo).write_text(json.dumps(resultado, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    if abrir and sys.platform == "win32":
+        subprocess.Popen(["notepad.exe", arquivo])
     return 0 if resultado["ok"] else 1
 
 

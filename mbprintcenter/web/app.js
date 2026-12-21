@@ -16,9 +16,19 @@ async function api(caminho, corpo) {
     op.headers["Content-Type"] = "application/json";
     op.body = JSON.stringify(corpo);
   }
-  const r = await fetch(caminho, op);
-  const j = await r.json();
-  if (!r.ok) throw new Error(j.erro || r.statusText);
+  let r;
+  try {
+    r = await fetch(caminho, op);
+  } catch (e) {
+    // Descobre se o programa está no ar ou se só esta chamada falhou.
+    let vivo = "o programa não respondeu nem ao teste simples";
+    try { const p = await fetch("/api/ping", { cache: "no-store" }); vivo = p.ok ? "o programa está no ar, mas esta leitura falhou" : "teste simples respondeu " + p.status; } catch (e2) {}
+    throw new Error(`${e.message} em ${caminho} (${vivo}; endereço ${location.host})`);
+  }
+  const texto = await r.text();
+  let j;
+  try { j = JSON.parse(texto); } catch (e) { throw new Error(`resposta inválida (${r.status}) em ${caminho}: ${texto.slice(0, 160)}`); }
+  if (!r.ok) throw new Error((j.erro || r.statusText) + (j.detalhe ? " | " + j.detalhe.trim().split("\n").slice(-3).join(" ") : ""));
   return j;
 }
 
@@ -469,7 +479,7 @@ async function carregar() {
     }
   } catch (e) {
     $("#erro-tela").classList.remove("hidden");
-    $("#erro-tela").textContent = "Não consegui falar com o coletor: " + e.message;
+    $("#erro-tela").textContent = "Não consegui falar com o coletor: " + e.message + " · versão " + VERSAO;
     $("#col-tit").textContent = "Sem conexão com o coletor";
     $("#col-luz").style.background = "#FF5A5A";
   }

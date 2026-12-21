@@ -37,6 +37,7 @@ Source: "..\dist\MBPrintCenter\*"; DestDir: "{app}"; Flags: ignoreversion recurs
 [Icons]
 Name: "{group}\MB PrintCenter"; Filename: "{app}\MBPrintCenter.exe"
 Name: "{group}\MB PrintCenter (demonstração)"; Filename: "{app}\MBPrintCenter.exe"; Parameters: "--demo --porta 47632"
+Name: "{group}\MB PrintCenter - Gerar diagnóstico"; Filename: "{app}\MBPrintCenter.exe"; Parameters: "--diagnostico area-de-trabalho"
 Name: "{autodesktop}\MB PrintCenter"; Filename: "{app}\MBPrintCenter.exe"; Tasks: desktopicon
 
 [Run]
