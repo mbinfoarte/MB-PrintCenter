@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import mimetypes
 import os
 import secrets
@@ -29,6 +30,7 @@ from .coletor import Coletor
 from .store import Store, pasta_dados
 
 PORTA_PADRAO = 47631
+log = logging.getLogger("mbprintcenter")
 
 
 def pasta_web() -> Path:
@@ -43,6 +45,7 @@ class App:
         self.token = secrets.token_urlsafe(24)
         self.ultimo_contato = time.monotonic()
         self.sair = threading.Event()
+        self.janela = None  # janela nativa (pywebview), quando houver
 
 
 def criar_handler(app: App):
@@ -163,6 +166,8 @@ def criar_handler(app: App):
                 if url.path == "/api/sair":
                     self._json({"ok": True})
                     app.sair.set()
+                    if app.janela is not None:
+                        threading.Timer(0.3, app.janela.destroy).start()
                     return None
             except Exception as e:
                 return self._json({"erro": str(e)}, 500)
@@ -255,6 +260,7 @@ def diagnostico(arquivo: str, demo: bool) -> int:
         c = Coletor(store, fonte)
         c.ler_uma_vez(forcar_rede=True)
         resultado["estado"] = c.estado()
+        resultado["janela_nativa"] = testar_janela_nativa()
         resultado["ok"] = True
     except Exception:
         resultado["ok"] = False
@@ -266,20 +272,81 @@ def diagnostico(arquivo: str, demo: bool) -> int:
 # ---------------------------------------------------------------- principal
 
 
+def configurar_log() -> Path:
+    arquivo = pasta_dados() / "mbprintcenter.log"
+    try:
+        if arquivo.exists() and arquivo.stat().st_size > 2_000_000:
+            arquivo.replace(arquivo.with_suffix(".log.1"))
+    except OSError:
+        pass
+    logging.basicConfig(
+        filename=str(arquivo),
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        encoding="utf-8",
+    )
+    return arquivo
+
+
+def janela_nativa(url: str, app: "App | None" = None) -> bool:
+    """Abre a tela numa janela própria do Windows (WebView2). Volta quando a janela fecha.
+
+    Devolve False se não deu para abrir (aí quem chamou usa o plano B)."""
+    try:
+        import webview
+    except Exception:
+        log.exception("pywebview indisponível")
+        return False
+    try:
+        icone = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "assets" / "icone.ico"
+        janela = webview.create_window(
+            "MB PrintCenter", url, width=1440, height=920, min_size=(1000, 680), background_color="#050505"
+        )
+        if app is not None:
+            app.janela = janela
+        kwargs = {"gui": "edgechromium"} if sys.platform == "win32" else {}
+        if icone.is_file():
+            kwargs["icon"] = str(icone)
+        try:
+            webview.start(private_mode=False, storage_path=str(pasta_dados() / "janela"), **kwargs)
+        except TypeError:  # versões sem algum parâmetro
+            webview.start(**{k: v for k, v in kwargs.items() if k == "gui"})
+        return True
+    except Exception:
+        log.exception("falha ao abrir a janela nativa")
+        return False
+
+
+def testar_janela_nativa() -> str:
+    """Confere se a janela própria consegue carregar (pywebview + WebView2), sem abrir nada."""
+    try:
+        import webview
+
+        if sys.platform == "win32":
+            from webview.platforms import winforms  # noqa: F401  (carrega pythonnet e o WebView2)
+        return "ok " + getattr(webview, "__version__", "")
+    except Exception as e:
+        return f"erro: {type(e).__name__}: {e}"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="MBPrintCenter")
     ap.add_argument("--demo", action="store_true", help="usa dados de demonstração")
     ap.add_argument("--porta", type=int, default=PORTA_PADRAO)
     ap.add_argument("--sem-janela", action="store_true", help="não abre a janela (só o servidor)")
+    ap.add_argument("--navegador", action="store_true", help="abre no navegador em vez da janela própria")
     ap.add_argument("--diagnostico", metavar="ARQUIVO.json", help="lê tudo uma vez, grava o resultado e sai")
     args = ap.parse_args(argv)
+
+    configurar_log()
+    log.info("MB PrintCenter %s iniciando (%s)", __version__, " ".join(argv or sys.argv[1:]))
 
     if args.diagnostico:
         return diagnostico(args.diagnostico, args.demo)
 
     url = f"http://127.0.0.1:{args.porta}/"
     if ja_rodando(args.porta):
-        if not args.sem_janela:
+        if not args.sem_janela and (args.navegador or not janela_nativa(url)):
             abrir_janela(url)
         return 0
 
@@ -294,16 +361,17 @@ def main(argv: list[str] | None = None) -> int:
         coletor = Coletor(store, FonteDemo())
     else:
         coletor = Coletor(Store())
-    coletor.ler_uma_vez(forcar_rede=True)
-    coletor.iniciar()
+    coletor.iniciar()  # a primeira leitura acontece já, em segundo plano
 
     app = App(coletor, args.porta)
     servidor = ThreadingHTTPServer(("127.0.0.1", args.porta), criar_handler(app))
     threading.Thread(target=servidor.serve_forever, name="http", daemon=True).start()
 
-    janela = None if args.sem_janela else abrir_janela(url)
-    aberta_em = time.monotonic()
     try:
+        if not args.sem_janela and not args.navegador and janela_nativa(url, app):
+            return 0  # a janela fechou
+        janela = None if args.sem_janela else abrir_janela(url)
+        aberta_em = time.monotonic()
         while not app.sair.is_set():
             if janela is not None and janela.poll() is not None:
                 if time.monotonic() - aberta_em < 15:
@@ -312,14 +380,15 @@ def main(argv: list[str] | None = None) -> int:
                     app.ultimo_contato = time.monotonic()
                     continue
                 break
-            # Sem Edge (aberto no navegador comum): encerra depois de 10 min sem a tela aberta.
+            # Aberto no navegador comum: encerra depois de 10 min sem a tela aberta.
             if janela is None and not args.sem_janela and time.monotonic() - app.ultimo_contato > 600:
                 break
             app.sair.wait(1)
     except KeyboardInterrupt:
         pass
-    coletor.parar()
-    servidor.shutdown()
+    finally:
+        coletor.parar()
+        servidor.shutdown()
     return 0
 
 

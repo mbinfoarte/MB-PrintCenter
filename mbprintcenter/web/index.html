@@ -32,6 +32,7 @@
   </aside>
 
   <main>
+    <div class="alerta erro hidden" id="erro-tela" role="alert"></div>
     <!-- VISÃO GERAL -->
     <section id="tela-geral" class="tela">
       <header class="topo">
@@ -93,7 +94,11 @@
         <p class="desc" id="log-txt"></p>
         <div class="acoes" style="margin-top:12px"><button class="btn cheio" id="btn-log">Ligar registro (pede administrador)</button></div>
       </div>
-      <div class="acoes"><button class="btn perigo" id="btn-sair">Fechar o MB PrintCenter</button></div>
+      <div class="vidro painel">
+        <h2>Impressoras que o Windows informou</h2>
+        <table class="t"><thead><tr><th>Nome</th><th>Porta</th><th>Driver</th><th>Tipo</th></tr></thead><tbody id="diag-imp"></tbody></table>
+      </div>
+      <div class="acoes"><button class="btn" id="btn-diag-geral">Salvar diagnóstico completo</button><button class="btn perigo" id="btn-sair">Fechar o MB PrintCenter</button></div>
     </section>
   </main>
 </div>

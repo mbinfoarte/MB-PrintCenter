@@ -157,6 +157,9 @@ function renderGeral() {
   $("#k-rec").textContent = r.recarga;
 
   const al = [];
+  for (const er of e.erros || []) {
+    al.push(`<div class="alerta erro"><b>Erro de leitura</b><span>${esc(er)}</span><a href="#" data-ir="sobre" style="margin-left:auto;font-weight:700">Diagnóstico</a></div>`);
+  }
   if (e.log_ativo === false) {
     al.push(`<div class="alerta aviso"><b>Registro de impressões desligado.</b><span>Sem ele o contador não funciona.</span><a href="#" data-ir="sobre" style="margin-left:auto;font-weight:700">Ligar agora</a></div>`);
   }
@@ -167,8 +170,13 @@ function renderGeral() {
   $("#alertas").innerHTML = al.join("");
 
   const lista = e.impressoras.filter(passaFiltro);
+  if (!e.ultima_leitura) {
+    $("#grade").innerHTML = `<div class="vazio vidro">Lendo as impressoras do Windows…</div>`;
+    return;
+  }
   if (!e.impressoras.length) {
-    $("#grade").innerHTML = `<div class="vazio vidro">Nenhuma impressora encontrada neste computador.</div>`;
+    const ocultas = (e.todas_impressoras || []).length;
+    $("#grade").innerHTML = `<div class="vazio vidro">Nenhuma impressora física encontrada neste computador.${ocultas ? ` O Windows informou ${ocultas} impressora(s) virtual(is) (PDF, XPS...), que ficam ocultas.` : ""} <a href="#" data-ir="sobre">Ver diagnóstico</a></div>`;
     return;
   }
   if (!lista.length) {
@@ -402,7 +410,12 @@ function renderSobre() {
     <div><small>Computador</small><span>${esc(e.computador)}</span></div>
     <div><small>Última leitura</small><span>${esc(e.ultima_leitura)}</span></div>
     <div><small>Registro de impressões</small><span>${log}</span></div>
-    ${e.ultimo_erro ? `<div style="grid-column:1/-1"><small>Último erro do coletor</small><span>${esc(e.ultimo_erro)}</span></div>` : ""}`;
+    <div><small>Leitura da USB</small><span>${e.usb_ok ? "Funcionando" : "Não disponível"}</span></div>
+    ${e.ultimo_erro ? `<div style="grid-column:1/-1"><small>Último erro registrado</small><span>${esc(e.ultimo_erro)}</span></div>` : ""}`;
+  const todas = e.todas_impressoras || [];
+  $("#diag-imp").innerHTML = todas.length
+    ? todas.map((x) => `<tr><td>${esc(x.nome)}</td><td>${esc(x.porta)}</td><td>${esc(x.driver)}</td><td>${x.conexao === "virtual" ? "oculta (virtual)" : esc(x.conexao)}</td></tr>`).join("")
+    : `<tr><td colspan="4">${e.ultima_leitura ? "O Windows não informou nenhuma impressora." : "Lendo…"}</td></tr>`;
   $("#log-txt").textContent =
     e.log_ativo === true
       ? "O Windows está registrando cada impressão. É daqui que vem a contagem por impressora."
@@ -423,6 +436,17 @@ function irPara(tela) {
 
 function render() {
   if (!ESTADO) return;
+  try {
+    renderTela();
+    $("#erro-tela").classList.add("hidden");
+  } catch (err) {
+    console.error(err);
+    $("#erro-tela").classList.remove("hidden");
+    $("#erro-tela").textContent = "Erro ao desenhar a tela: " + (err && err.message ? err.message : err) + ". Use Diagnóstico > Salvar diagnóstico e envie o arquivo.";
+  }
+}
+
+function renderTela() {
   $("#col-pc").textContent = `${ESTADO.computador} · leitura ${ESTADO.ultima_leitura || "—"}`;
   if (TELA === "geral") renderGeral();
   else if (TELA === "impressoes") renderImpressoes().catch(() => {});
@@ -444,6 +468,8 @@ async function carregar() {
       else if (["geral", "impressoes", "config", "sobre", "semdriver"].includes(h)) irPara(h);
     }
   } catch (e) {
+    $("#erro-tela").classList.remove("hidden");
+    $("#erro-tela").textContent = "Não consegui falar com o coletor: " + e.message;
     $("#col-tit").textContent = "Sem conexão com o coletor";
     $("#col-luz").style.background = "#FF5A5A";
   }
@@ -467,6 +493,9 @@ document.addEventListener("click", (ev) => {
 $("#sel-imp").onchange = () => renderImpressoes();
 $("#btn-atualizar").onclick = async () => { await api("/api/atualizar", {}); toast("Lendo as impressoras…"); setTimeout(carregar, 2500); };
 $("#btn-log").onclick = async () => { try { await api("/api/ativar-log", {}); toast("Aceite o pedido do Windows"); setTimeout(carregar, 5000); } catch (e) { toast(e.message); } };
+$("#btn-diag-geral").onclick = async () => {
+  try { const r = await api("/api/salvar-diagnostico", { impressora: "" }); toast("Salvo: " + r.arquivo.split(/[\\/]/).pop()); } catch (e) { toast(e.message); }
+};
 $("#btn-sair").onclick = async () => { try { await api("/api/sair", {}); } catch (e) {} document.body.innerHTML = '<div class="vazio" style="padding-top:30vh">MB PrintCenter fechado. Pode fechar esta janela.</div>'; window.close(); };
 
 carregar();

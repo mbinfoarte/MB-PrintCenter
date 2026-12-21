@@ -27,6 +27,21 @@ jobs:
       - name: Testes
         run: python -m pytest -q tests
 
+      - name: Instalar uma impressora de teste no Windows do GitHub
+        shell: pwsh
+        run: |
+          Start-Service Spooler -ErrorAction SilentlyContinue
+          $driver = "Generic / Text Only"
+          try { Add-PrinterDriver -Name $driver -ErrorAction Stop }
+          catch {
+            Write-Host "Generic / Text Only indisponível: $_"
+            $driver = (Get-PrinterDriver | Where-Object { $_.Name -notmatch 'PDF|XPS|OneNote|Fax' } | Select-Object -First 1).Name
+          }
+          if (-not $driver) { Get-PrinterDriver | Format-Table Name; throw "sem driver para a impressora de teste" }
+          Add-PrinterPort -Name "IP_10.9.9.9" -PrinterHostAddress "10.9.9.9"
+          Add-Printer -Name "Teste MB Epson" -DriverName $driver -PortName "IP_10.9.9.9"
+          Get-Printer | Format-Table Name, DriverName, PortName
+
       - name: Diagnóstico no Windows de verdade (spooler + registro de eventos)
         shell: pwsh
         run: |
@@ -34,6 +49,7 @@ jobs:
           $d = Get-Content diag-fonte.json -Raw | ConvertFrom-Json
           if (-not $d.ok) { Get-Content diag-fonte.json; throw "diagnóstico falhou" }
           "Impressoras encontradas: $($d.estado.resumo.total)"
+          if (-not ($d.estado.impressoras.nome -contains "Teste MB Epson")) { $d.estado | ConvertTo-Json -Depth 6; throw "a impressora de teste não apareceu" }
           python -c "from mbprintcenter import usb_devices as u; print('USB:', u.listar_usb())"
           if (-not $d.estado.usb_ok) { throw "leitura de dispositivos USB falhou" }
 
@@ -49,7 +65,9 @@ jobs:
           pyinstaller --noconfirm --clean --noconsole --name MBPrintCenter
           --icon assets/icone.ico
           --add-data "mbprintcenter/web;mbprintcenter/web"
+          --add-data "assets;assets"
           --collect-submodules epson_usb
+          --collect-all webview
           run.py
 
       - name: Testar o .exe empacotado
@@ -66,6 +84,13 @@ jobs:
           if ($ping.app -ne "MBPrintCenter") { throw "servidor não respondeu" }
           $html = (Invoke-WebRequest http://127.0.0.1:47640/ -UseBasicParsing).Content
           if ($html -notmatch "PRINTCENTER") { throw "tela não foi empacotada" }
+          "Janela nativa: $($d.janela_nativa)"
+          if ($d.janela_nativa -notmatch '^ok') { throw "a janela própria não carrega no .exe: $($d.janela_nativa)" }
+          # Abre a tela de verdade (Edge sem janela) e confere se a impressora aparece desenhada
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          & $edge --headless=new --disable-gpu --no-first-run --user-data-dir="$env:RUNNER_TEMP\edge" --virtual-time-budget=10000 --dump-dom http://127.0.0.1:47640/ | Out-File -Encoding utf8 dom.html
+          if (-not (Select-String -Path dom.html -Pattern "Teste MB Epson" -Quiet)) { Get-Content dom.html | Select-Object -First 80; throw "a impressora não apareceu na tela" }
+          "OK: a tela mostra a impressora de teste"
           Stop-Process -Id $p.Id -Force
           "OK: .exe abre o servidor e serve a tela"
 
@@ -85,6 +110,8 @@ jobs:
           path: |
             installer/Output/*.exe
             diag-fonte.json
+            diag-exe.json
+            dom.html
 
       - name: Publicar na página de Releases
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

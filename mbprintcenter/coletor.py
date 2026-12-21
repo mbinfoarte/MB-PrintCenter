@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import socket
 import threading
 import time
@@ -15,6 +16,7 @@ INTERVALO = 30  # segundos entre leituras do spooler/eventos
 INTERVALO_REDE = 120  # segundos entre leituras SNMP
 INTERVALO_TINTA_USB = 300  # segundos entre perguntas de tinta às Epson USB
 EPSON_VID = 0x04B8
+log = logging.getLogger("mbprintcenter.coletor")
 
 
 def porta_aberta(host: str, portas=(9100, 631, 80, 443), timeout: float = 1.0) -> bool:
@@ -42,6 +44,8 @@ class Coletor:
         self._thread: threading.Thread | None = None
         self._ultima_rede = 0.0
         self._usb: list[dict] | None = None  # None = não deu para ler a USB
+        self._todas: list[dict] = []  # inclui as virtuais (PDF, XPS...), para o diagnóstico
+        self._erros: dict[str, str] = {}
         self._usb_tinta: dict[str, dict] = {}  # nome da impressora -> última leitura
         self._ultima_tinta_usb: dict[str, float] = {}
 
@@ -64,34 +68,77 @@ class Coletor:
             try:
                 self.ler_uma_vez()
             except Exception as e:  # nunca deixa o coletor morrer
-                self.store.set_meta("ultimo_erro", f"{datetime.now():%d/%m %H:%M} {e!r}")
+                log.exception("erro no coletor")
+                self._erro("coletor", e)
             self._acordar.wait(INTERVALO)
             self._acordar.clear()
 
+    def _erro(self, etapa: str, e: Exception) -> None:
+        texto = f"{datetime.now():%d/%m %H:%M:%S} {etapa}: {type(e).__name__}: {e}"
+        with self._lock:
+            self._erros[etapa] = texto
+        self.store.set_meta("ultimo_erro", texto)
+
+    def _ok(self, etapa: str) -> None:
+        with self._lock:
+            self._erros.pop(etapa, None)
+
     def ler_uma_vez(self, forcar_rede: bool = False) -> None:
-        impressoras = self.fonte.impressoras()
-        nomes = [p["nome"] for p in impressoras]
-        novos = self.fonte.eventos(self.store.ultimo_record_id(), nomes)
-        self.store.gravar_eventos(novos)
-        log = self.fonte.log_ativo()
+        """Cada etapa é independente: se uma falha, as outras continuam e o erro aparece na tela."""
+        try:
+            todas = self.fonte.impressoras_todas()
+            impressoras = [p for p in todas if p["conexao"] != "virtual"]
+            self._ok("impressoras")
+            with self._lock:
+                self._impressoras = impressoras
+                self._todas = todas
+        except Exception as e:
+            log.exception("erro ao listar impressoras")
+            self._erro("impressoras", e)
+            with self._lock:
+                impressoras = list(self._impressoras)
+
+        try:
+            nomes = [p["nome"] for p in impressoras]
+            self.store.gravar_eventos(self.fonte.eventos(self.store.ultimo_record_id(), nomes))
+            self._ok("registro")
+        except Exception as e:
+            log.exception("erro ao ler o registro de impressões")
+            self._erro("registro", e)
+        try:
+            log_ativo = self.fonte.log_ativo()
+        except Exception:
+            log_ativo = None
 
         try:
             usb = self.fonte.usb()
-        except Exception:
+            self._ok("usb")
+        except Exception as e:
+            log.exception("erro ao ler a USB")
+            self._erro("usb", e)
             usb = None
+
+        with self._lock:
+            self._usb = usb
+            self._log_ativo = log_ativo
+            self._ultima_leitura = datetime.now().strftime("%H:%M:%S")
 
         agora = time.monotonic()
         if forcar_rede or agora - self._ultima_rede >= INTERVALO_REDE:
             self._ultima_rede = agora
-            self._ler_rede(impressoras)
+            try:
+                self._ler_rede(impressoras)
+                self._ok("rede")
+            except Exception as e:
+                log.exception("erro na leitura de rede")
+                self._erro("rede", e)
         if usb is not None:
-            self._ler_tinta_usb(impressoras, usb, forcar_rede)
-
-        with self._lock:
-            self._impressoras = impressoras
-            self._usb = usb
-            self._log_ativo = log
-            self._ultima_leitura = datetime.now().strftime("%H:%M:%S")
+            try:
+                self._ler_tinta_usb(impressoras, usb, forcar_rede)
+                self._ok("tinta_usb")
+            except Exception as e:
+                log.exception("erro na leitura de tinta USB")
+                self._erro("tinta_usb", e)
 
     def _ler_tinta_usb(self, impressoras: list[dict], usb: list[dict], forcar: bool, so: str | None = None) -> None:
         """Pergunta a tinta às Epson USB paradas (sem trabalho na fila)."""
@@ -162,102 +209,119 @@ class Coletor:
             usb_tinta = dict(self._usb_tinta)
             log = self._log_ativo
             ultima = self._ultima_leitura
+            todas = [{k: x.get(k) for k in ("nome", "porta", "driver", "conexao")} for x in self._todas]
+            erros_coletor = list(self._erros.values())
         cfg = self.store.configs()
         contagens = self.store.contagens()
         vazio = {"paginas": 0, "trabalhos": 0, "erros": 0, "cancelados": 0}
         alertas = []
+        erros_tela = []
         for p in impressoras:
-            c = cfg.get(p["nome"], {})
-            p["apelido"] = c.get("apelido") or ""
-            p["tipo_tinta"] = c.get("tipo_tinta") or ""
-            p["alerta_min"] = int(c.get("alerta_min") if c.get("alerta_min") is not None else 20)
-            if c.get("ip"):
-                p["ip"] = c["ip"]
-            r = rede.get(p["nome"])
-            p["tintas"] = []
-            p["contador_interno"] = None
-            p["modelo_rede"] = ""
-            if r is not None:
-                p["online"] = bool(r["online"])
-                if r.get("snmp"):
-                    s = r["snmp"]
-                    p["tintas"] = [t for t in s.get("suprimentos", []) if t.get("tipo") == "tinta"]
-                    p["descarte"] = [t for t in s.get("suprimentos", []) if t.get("tipo") == "descarte"]
-                    p["contador_interno"] = s.get("contador_paginas")
-                    p["modelo_rede"] = s.get("descricao") or ""
-            elif p["conexao"] == "usb" and usb is not None:
-                # Igual ao Painel de Controle: só está online se o aparelho estiver presente na USB.
-                d = next((x for x in usb if (x.get("porta") or "").upper() == (p.get("porta") or "").upper()), None)
-                p["online"] = d is not None
-                p["usb_presente"] = d is not None
-                if d:
-                    p["modelo_usb"] = " ".join(x for x in (d.get("fabricante"), d.get("modelo")) if x)
-                if d is None and "Offline" not in p["textos"]:
-                    p["textos"] = ["Desligada ou cabo USB desconectado"]
-                t = usb_tinta.get(p["nome"])
-                if t:
-                    if t.get("tintas"):
-                        p["tintas"] = t["tintas"]
-                    p["leitura_usb"] = {k: t.get(k) for k in ("status", "erro", "lido_em")}
-                    if d and t.get("status") and t["status"] not in ("Pronta",):
-                        p["textos"] = [t["status"]] + [x for x in p["textos"] if x != "Pronta"]
-            else:
-                p["online"] = not p.get("offline")
-            p["ml_tanque"] = c.get("ml_tanque") or ""
-            p["tinta_usb"] = int(c.get("tinta_usb") if c.get("tinta_usb") is not None else 1)
-            p["rendimento_preto"] = int(c.get("rendimento_preto") or 0)
-            p["rendimento_cor"] = int(c.get("rendimento_cor") or 0)
-            p["limite_almofada"] = int(c.get("limite_almofada") or 0)
-            p["recarga_em"] = c.get("recarga_em") or ""
-            p["almofada_em"] = c.get("almofada_em") or ""
-            p["tinta_estimada"] = False
-            if not p["tintas"] and (p["rendimento_preto"] or p["rendimento_cor"]):
-                pag = self.store.paginas_desde(p["nome"], p["recarga_em"])
-                p["paginas_desde_recarga"] = pag
-                p["tinta_estimada"] = True
+            try:
+                c = cfg.get(p["nome"], {})
+                p["apelido"] = c.get("apelido") or ""
+                p["tipo_tinta"] = c.get("tipo_tinta") or ""
+                p["alerta_min"] = int(c.get("alerta_min") if c.get("alerta_min") is not None else 20)
+                if c.get("ip"):
+                    p["ip"] = c["ip"]
+                r = rede.get(p["nome"])
+                p["tintas"] = []
+                p["contador_interno"] = None
+                p["modelo_rede"] = ""
+                if r is not None:
+                    p["online"] = bool(r["online"])
+                    if r.get("snmp"):
+                        s = r["snmp"]
+                        p["tintas"] = [t for t in s.get("suprimentos", []) if t.get("tipo") == "tinta"]
+                        p["descarte"] = [t for t in s.get("suprimentos", []) if t.get("tipo") == "descarte"]
+                        p["contador_interno"] = s.get("contador_paginas")
+                        p["modelo_rede"] = s.get("descricao") or ""
+                elif p["conexao"] == "usb" and usb is not None:
+                    # Igual ao Painel de Controle: só está online se o aparelho estiver presente na USB.
+                    d = next((x for x in usb if (x.get("porta") or "").upper() == (p.get("porta") or "").upper()), None)
+                    p["online"] = d is not None
+                    p["usb_presente"] = d is not None
+                    if d:
+                        p["modelo_usb"] = " ".join(x for x in (d.get("fabricante"), d.get("modelo")) if x)
+                    if d is None and "Offline" not in p["textos"]:
+                        p["textos"] = ["Desligada ou cabo USB desconectado"]
+                    t = usb_tinta.get(p["nome"])
+                    if t:
+                        if t.get("tintas"):
+                            p["tintas"] = t["tintas"]
+                        p["leitura_usb"] = {k: t.get(k) for k in ("status", "erro", "lido_em")}
+                        if d and t.get("status") and t["status"] not in ("Pronta",):
+                            p["textos"] = [t["status"]] + [x for x in p["textos"] if x != "Pronta"]
+                else:
+                    p["online"] = not p.get("offline")
+                p["ml_tanque"] = c.get("ml_tanque") or ""
+                p["tinta_usb"] = int(c.get("tinta_usb") if c.get("tinta_usb") is not None else 1)
+                p["rendimento_preto"] = int(c.get("rendimento_preto") or 0)
+                p["rendimento_cor"] = int(c.get("rendimento_cor") or 0)
+                p["limite_almofada"] = int(c.get("limite_almofada") or 0)
+                p["recarga_em"] = c.get("recarga_em") or ""
+                p["almofada_em"] = c.get("almofada_em") or ""
+                p["tinta_estimada"] = False
+                if not p["tintas"] and (p["rendimento_preto"] or p["rendimento_cor"]):
+                    pag = self.store.paginas_desde(p["nome"], p["recarga_em"])
+                    p["paginas_desde_recarga"] = pag
+                    p["tinta_estimada"] = True
 
-                def resto(rend):
-                    return max(0, round(100 - pag * 100 / rend)) if rend else None
+                    def resto(rend):
+                        return max(0, round(100 - pag * 100 / rend)) if rend else None
 
-                p["tintas"] = [
-                    {"cor": cor, "descricao": desc + " (estimado)", "percentual": resto(rend), "tipo": "tinta", "estimado": True}
-                    for cor, desc, rend in (("K", "Preto", p["rendimento_preto"]), ("C", "Ciano", p["rendimento_cor"]), ("M", "Magenta", p["rendimento_cor"]), ("Y", "Amarelo", p["rendimento_cor"]))
-                    if rend
-                ]
-            p["almofada"] = None
-            if p["limite_almofada"]:
-                pag = self.store.paginas_desde(p["nome"], p["almofada_em"])
-                p["almofada"] = {"paginas": pag, "limite": p["limite_almofada"], "percentual": min(100, round(pag * 100 / p["limite_almofada"]))}
-            p["contagens"] = contagens.get(p["nome"]) or {k: dict(vazio) for k in ("dia", "semana", "mes")}
-            p["fila"] = self.fonte.fila(p["nome"]) if p.get("trabalhos_na_fila") else []
-            nome_exib = p["apelido"] or p["nome"]
-            baixas = [t for t in p["tintas"] if t.get("percentual") is not None and t["percentual"] <= p["alerta_min"]]
-            p["precisa_recarga"] = bool(baixas)
-            for t in baixas:
-                alertas.append(
-                    {
-                        "nivel": "recarga",
-                        "impressora": p["nome"],
-                        "texto": f"{nome_exib}: {t['descricao'] or t['cor']} em {t['percentual']}%",
-                        "tipo_alerta": "tinta",
-                        "tinta": p["tipo_tinta"],
-                    }
-                )
-            if p["almofada"] and p["almofada"]["percentual"] >= 90:
-                alertas.append(
-                    {"nivel": "recarga", "impressora": p["nome"], "texto": f"{nome_exib}: almofada em {p['almofada']['percentual']}% ({p['almofada']['paginas']} de {p['almofada']['limite']} páginas)"}
-                )
-            if not p["online"]:
-                alertas.append({"nivel": "offline", "impressora": p["nome"], "texto": f"{nome_exib} está offline"})
-            elif p.get("erro"):
-                alertas.append(
-                    {"nivel": "erro", "impressora": p["nome"], "texto": f"{nome_exib}: {', '.join(p['textos'])}"}
-                )
-            for j in p["fila"]:
-                if j.get("erro"):
+                    p["tintas"] = [
+                        {"cor": cor, "descricao": desc + " (estimado)", "percentual": resto(rend), "tipo": "tinta", "estimado": True}
+                        for cor, desc, rend in (("K", "Preto", p["rendimento_preto"]), ("C", "Ciano", p["rendimento_cor"]), ("M", "Magenta", p["rendimento_cor"]), ("Y", "Amarelo", p["rendimento_cor"]))
+                        if rend
+                    ]
+                p["almofada"] = None
+                if p["limite_almofada"]:
+                    pag = self.store.paginas_desde(p["nome"], p["almofada_em"])
+                    p["almofada"] = {"paginas": pag, "limite": p["limite_almofada"], "percentual": min(100, round(pag * 100 / p["limite_almofada"]))}
+                p["contagens"] = contagens.get(p["nome"]) or {k: dict(vazio) for k in ("dia", "semana", "mes")}
+                p["fila"] = self.fonte.fila(p["nome"]) if p.get("trabalhos_na_fila") else []
+                nome_exib = p["apelido"] or p["nome"]
+                baixas = [t for t in p["tintas"] if t.get("percentual") is not None and t["percentual"] <= p["alerta_min"]]
+                p["precisa_recarga"] = bool(baixas)
+                for t in baixas:
                     alertas.append(
-                        {"nivel": "erro", "impressora": p["nome"], "texto": f"{nome_exib}: trabalho “{j['documento']}” com {j['status'].lower()}"}
+                        {
+                            "nivel": "recarga",
+                            "impressora": p["nome"],
+                            "texto": f"{nome_exib}: {t['descricao'] or t['cor']} em {t['percentual']}%",
+                            "tipo_alerta": "tinta",
+                            "tinta": p["tipo_tinta"],
+                        }
                     )
+                if p["almofada"] and p["almofada"]["percentual"] >= 90:
+                    alertas.append(
+                        {"nivel": "recarga", "impressora": p["nome"], "texto": f"{nome_exib}: almofada em {p['almofada']['percentual']}% ({p['almofada']['paginas']} de {p['almofada']['limite']} páginas)"}
+                    )
+                if not p["online"]:
+                    alertas.append({"nivel": "offline", "impressora": p["nome"], "texto": f"{nome_exib} está offline"})
+                elif p.get("erro"):
+                    alertas.append(
+                        {"nivel": "erro", "impressora": p["nome"], "texto": f"{nome_exib}: {', '.join(p['textos'])}"}
+                    )
+                for j in p["fila"]:
+                    if j.get("erro"):
+                        alertas.append(
+                            {"nivel": "erro", "impressora": p["nome"], "texto": f"{nome_exib}: trabalho “{j['documento']}” com {j['status'].lower()}"}
+                        )
+
+            except Exception as e:
+                log.exception("erro ao montar %s", p.get("nome"))
+                erros_tela.append(f"{p.get('nome')}: {type(e).__name__}: {e}")
+                p.setdefault("online", not p.get("offline"))
+                p.setdefault("tintas", [])
+                p.setdefault("fila", [])
+                p.setdefault("precisa_recarga", False)
+                p.setdefault("almofada", None)
+                p.setdefault("alerta_min", 20)
+                p.setdefault("contagens", {k: dict(vazio) for k in ("dia", "semana", "mes")})
+                for k in ("apelido", "tipo_tinta", "ml_tanque"):
+                    p.setdefault(k, "")
 
         sem_driver = []
         if usb is not None:
@@ -284,6 +348,8 @@ class Coletor:
                 "recarga": sum(1 for p in impressoras if p["precisa_recarga"]),
             },
             "sem_driver": sem_driver,
+            "todas_impressoras": todas,
+            "erros": erros_coletor + erros_tela,
             "usb_ok": usb is not None,
             "log_ativo": log,
             "ultima_leitura": ultima,
@@ -295,8 +361,8 @@ class Coletor:
 class FonteWindows:
     """Leituras reais do Windows e da rede."""
 
-    def impressoras(self):
-        return windows_printers.listar_impressoras()
+    def impressoras_todas(self):
+        return windows_printers.listar_impressoras(incluir_virtuais=True)
 
     def eventos(self, depois_de, nomes):
         return spooler_events.ler_eventos(depois_de, nomes)

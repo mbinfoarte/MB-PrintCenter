@@ -74,6 +74,11 @@ class FonteDemo:
             )
         return out
 
+    def impressoras_todas(self):
+        virtual = {"nome": "Microsoft Print to PDF", "porta": "PORTPROMPT:", "driver": "Microsoft Print To PDF", "conexao": "virtual", "ip": None,
+                   "local": "", "comentario": "", "trabalhos_na_fila": 0, "offline": False, "erro": False, "textos": ["Pronta"]}
+        return self.impressoras() + [virtual]
+
     def eventos(self, depois_de, nomes):
         return [e for e in self._eventos if e["record_id"] > depois_de]
 
