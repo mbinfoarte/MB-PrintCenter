@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="mb-token" content="__MB_TOKEN__">
+<meta name="mb-versao" content="__MB_VERSAO__">
+<title>MB PrintCenter</title>
+<link rel="icon" href="icone.svg" type="image/svg+xml">
+<link rel="stylesheet" href="fontes.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="layout">
+  <aside>
+    <div class="marca">
+      <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true"><rect x="1" y="1" width="42" height="42" rx="12" fill="#0A0A0A" stroke="#FFD400" stroke-width="2"/><text x="22" y="28" text-anchor="middle" font-family="Orbitron, sans-serif" font-weight="800" font-size="16" fill="#FFD400">MB</text></svg>
+      <div><div class="nome">PRINTCENTER</div><div class="sub">Gestão de impressoras</div></div>
+    </div>
+    <nav aria-label="Menu principal">
+      <button data-tela="geral" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13h8V3H3zm10 8h8V11h-8zM3 21h8v-6H3zm10-18v6h8V3z"/></svg>Visão geral</button>
+      <button data-tela="impressoes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Impressões</button>
+      <button data-tela="config"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h7M17 15l2 2 4-4"/></svg>Configurar impressoras</button>
+      <button data-tela="sobre"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-4M12 8h.01"/></svg>Diagnóstico</button>
+    </nav>
+    <div class="coletor">
+      <div class="tit"><span id="col-luz" style="width:8px;height:8px;border-radius:50%;background:#39E58C;box-shadow:0 0 8px #39E58C"></span><span id="col-tit">Coletor ativo</span></div>
+      <div id="col-pc">—</div>
+      <div>Integração ArtSys: <span style="color:#FFD400">fase 2</span></div>
+    </div>
+  </aside>
+
+  <main>
+    <!-- VISÃO GERAL -->
+    <section id="tela-geral" class="tela">
+      <header class="topo">
+        <div><h1>Visão geral</h1><p class="desc">Todas as impressoras deste computador num só lugar. Clique em uma para abrir.</p></div>
+        <div class="acoes"><button class="btn" id="btn-atualizar">↻ Atualizar</button></div>
+      </header>
+      <div class="kpis">
+        <div class="vidro kpi"><div class="rot">Impressoras</div><div class="val" id="k-total">–</div><div class="det" id="k-total-d"></div></div>
+        <div class="vidro kpi"><div class="rot">Páginas hoje</div><div class="val" id="k-dia">–</div><div class="det" id="k-dia-d"></div></div>
+        <div class="vidro kpi"><div class="rot">Com erro hoje</div><div class="val" id="k-erro">–</div><div class="det">falharam ou canceladas</div></div>
+        <div class="vidro kpi"><div class="rot">Recarga</div><div class="val" id="k-rec">–</div><div class="det">abaixo do mínimo</div></div>
+      </div>
+      <div class="alertas" id="alertas"></div>
+      <div class="filtros" id="filtros">
+        <button class="chip" data-f="todas" aria-pressed="true">Todas</button>
+        <button class="chip" data-f="online" aria-pressed="false">Online</button>
+        <button class="chip" data-f="offline" aria-pressed="false">Offline</button>
+        <button class="chip" data-f="usb" aria-pressed="false">USB</button>
+        <button class="chip" data-f="rede" aria-pressed="false">Rede</button>
+        <button class="chip" data-f="recarga" aria-pressed="false">Precisa recarga</button>
+      </div>
+      <div class="grade" id="grade"></div>
+    </section>
+
+    <!-- IMPRESSÕES -->
+    <section id="tela-impressoes" class="tela hidden">
+      <header class="topo">
+        <div><h1>Impressões</h1><p class="desc">Contagem do registro de impressão do Windows: o que este computador mandou para cada impressora.</p></div>
+        <label style="min-width:260px">Impressora<select id="sel-imp"></select></label>
+      </header>
+      <table class="t" id="tab-cont">
+        <thead><tr><th>Impressora</th><th class="num">Hoje</th><th class="num">Semana</th><th class="num">Mês</th><th class="num">Trabalhos no mês</th><th class="num">Erros/cancel. no mês</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="vidro painel"><h2>Páginas por dia (30 dias)</h2><div class="grafico" id="grafico"></div></div>
+      <div class="vidro painel"><h2>Últimos trabalhos</h2>
+        <table class="t" id="tab-rec"><thead><tr><th>Quando</th><th>Impressora</th><th>Documento</th><th>Usuário</th><th class="num">Páginas</th><th>Resultado</th></tr></thead><tbody></tbody></table>
+      </div>
+    </section>
+
+    <!-- CONFIG -->
+    <section id="tela-config" class="tela hidden">
+      <header class="topo"><div><h1>Configurar impressoras</h1><p class="desc">Apelido, tipo de tinta (para não misturar na recarga), alerta mínimo e IP para leitura de tinta pela rede.</p></div></header>
+      <div id="lista-config" style="display:flex;flex-direction:column;gap:14px"></div>
+    </section>
+
+    <!-- SOBRE -->
+    <section id="tela-sobre" class="tela hidden">
+      <header class="topo"><div><h1>Diagnóstico</h1><p class="desc">Estado do programa neste computador.</p></div></header>
+      <div class="info" id="diag"></div>
+      <div class="vidro painel" id="caixa-log">
+        <h2>Registro de impressões do Windows</h2>
+        <p class="desc" id="log-txt"></p>
+        <div class="acoes" style="margin-top:12px"><button class="btn cheio" id="btn-log">Ligar registro (pede administrador)</button></div>
+      </div>
+      <div class="acoes"><button class="btn perigo" id="btn-sair">Fechar o MB PrintCenter</button></div>
+    </section>
+  </main>
+</div>
+
+<dialog id="dlg"><div class="dlg" id="dlg-corpo"></div></dialog>
+<div class="toast" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

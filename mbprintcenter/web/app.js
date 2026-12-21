@@ -1,0 +1,372 @@
+"use strict";
+const TOKEN = document.querySelector('meta[name="mb-token"]').content;
+const VERSAO = document.querySelector('meta[name="mb-versao"]').content;
+let ESTADO = null;
+let FILTRO = "todas";
+let TELA = "geral";
+
+const $ = (s) => document.querySelector(s);
+const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = (n) => (n ?? 0).toLocaleString("pt-BR");
+
+async function api(caminho, corpo) {
+  const op = { headers: { "X-MB-Token": TOKEN } };
+  if (corpo !== undefined) {
+    op.method = "POST";
+    op.headers["Content-Type"] = "application/json";
+    op.body = JSON.stringify(corpo);
+  }
+  const r = await fetch(caminho, op);
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.erro || r.statusText);
+  return j;
+}
+
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.add("on");
+  clearTimeout(t._h);
+  t._h = setTimeout(() => t.classList.remove("on"), 2600);
+}
+
+/* ------------------------------------------------------------ cores */
+const COR = { K: "#2B2B2B", PB: "#2B2B2B", MK: "#3A3A3A", C: "#00B7EB", M: "#FF2E93", Y: "#FFE01A", LC: "#7FDBF5", LM: "#FF8CC6", GY: "#8A8A8A", R: "#FF4A4A" };
+const NOME_COR = { K: "Preto", PB: "Preto foto", MK: "Preto fosco", C: "Ciano", M: "Magenta", Y: "Amarelo", LC: "Ciano claro", LM: "Magenta claro", GY: "Cinza", R: "Vermelho" };
+const corDe = (c) => COR[c] || "#BBBBBB";
+// Na barra, o preto precisa aparecer sobre o fundo escuro.
+const barraDe = (c) => (["K", "PB", "MK"].includes(c) ? "linear-gradient(90deg,#6b6b6b,#d9d9d9)" : corDe(c));
+
+/* ------------------------------------------------- ícone 3D da impressora */
+let _svgId = 0;
+function icone3d(p) {
+  const id = "g" + _svgId++;
+  const ordem = ["K", "C", "M", "Y"];
+  const tintas = p.tintas && p.tintas.length ? p.tintas : ordem.map((c) => ({ cor: c, percentual: null }));
+  const usar = tintas.slice(0, 4);
+  const tanques = usar
+    .map((t, i) => {
+      const pct = t.percentual == null ? 75 : t.percentual;
+      const h = Math.max(2, Math.round((30 * pct) / 100));
+      const x = 37 + i * 6;
+      return `<rect x="${x}" y="58" width="4" height="30" rx="1" fill="#1a1a1a" stroke="#555" stroke-width=".5"/><rect x="${x}" y="${88 - h}" width="4" height="${h}" rx="1" fill="${corDe(t.cor)}"/>`;
+    })
+    .join("");
+  const luz = p.online ? "#39E58C" : "#FF5A5A";
+  const grande = /bizhub|konica|imageprograf|tm-|plotter/i.test(p.nome + " " + p.driver);
+  const escala = grande ? 'transform="translate(0,-6) scale(1,1.08)"' : "";
+  return `<svg role="img" aria-label="Impressora" width="170" height="122" viewBox="0 0 200 140">
+  <defs>
+    <linearGradient id="${id}t" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4A4A4A"/><stop offset="1" stop-color="#2C2C2C"/></linearGradient>
+    <linearGradient id="${id}f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2A2A2A"/><stop offset="1" stop-color="#0E0E0E"/></linearGradient>
+    <linearGradient id="${id}s" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#1C1C1C"/><stop offset="1" stop-color="#090909"/></linearGradient>
+    <radialGradient id="${id}g" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="${p.online ? "#FFD400" : "#FF5A5A"}" stop-opacity=".35"/><stop offset="1" stop-color="#FFD400" stop-opacity="0"/></radialGradient>
+  </defs>
+  <ellipse cx="100" cy="128" rx="82" ry="9" fill="url(#${id}g)"/>
+  <g ${escala}>
+  <polygon points="70,30 140,30 150,8 80,8" fill="#F3F3F3" opacity=".92"/>
+  <polygon points="28,44 152,44 176,28 52,28" fill="url(#${id}t)" stroke="#FFF" stroke-opacity=".14"/>
+  <polygon points="152,44 176,28 176,100 152,118" fill="url(#${id}s)" stroke="#FFF" stroke-opacity=".14"/>
+  <rect x="28" y="44" width="124" height="74" rx="3" fill="url(#${id}f)" stroke="#FFF" stroke-opacity=".14"/>
+  <rect x="34" y="52" width="26" height="40" rx="3" fill="#000" opacity=".55"/>
+  ${tanques}
+  <rect x="68" y="86" width="76" height="6" rx="2" fill="#050505"/>
+  <polygon points="74,92 138,92 132,112 80,112" fill="#F3F3F3"/>
+  <rect x="116" y="52" width="28" height="14" rx="2" fill="#0B0B0B" stroke="#FFD400" stroke-opacity=".5"/>
+  <circle cx="146" cy="76" r="2.6" fill="${luz}"/>
+  </g></svg>`;
+}
+
+const ICONE_USB = `<svg viewBox="0 0 24 24" fill="none" stroke="#FFD400" stroke-width="2" stroke-linecap="round"><path d="M12 2v14M8 6l4-4 4 4M6 12v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-2M12 16v3"/><circle cx="12" cy="21" r="1.5"/></svg>`;
+const ICONE_REDE = `<svg viewBox="0 0 24 24" fill="none" stroke="#FFD400" stroke-width="2" stroke-linecap="round"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5h.01"/></svg>`;
+
+function conexaoTexto(p) {
+  if (p.conexao === "usb") return `${ICONE_USB}USB · ${esc(p.porta)}`;
+  if (p.conexao === "rede") return `${ICONE_REDE}Rede · ${esc(p.ip || p.porta)}`;
+  if (p.conexao === "compartilhada") return `${ICONE_REDE}Compartilhada`;
+  return esc(p.porta);
+}
+
+function statusHtml(p) {
+  if (!p.online) return `<span class="status off"><i></i>Offline</span>`;
+  if (p.erro || (p.fila || []).some((j) => j.erro)) return `<span class="status at"><i></i>Atenção</span>`;
+  return `<span class="status on"><i></i>Online</span>`;
+}
+
+function tanquesHtml(p) {
+  if (!p.tintas || !p.tintas.length) {
+    const motivo = p.conexao === "rede" ? (p.ip ? "Impressora não informou o nível pela rede" : "Informe o IP em Configurar para ler a tinta") : "Nível de tinta pela USB chega numa próxima versão";
+    return `<div class="sem-tinta">${motivo}</div>`;
+  }
+  return `<div class="tanques">${p.tintas
+    .map((t) => {
+      const pct = t.percentual;
+      const baixo = pct != null && pct <= p.alerta_min;
+      return `<div class="tanque" title="${esc(t.descricao)}"><b style="color:${t.cor === "K" ? "#DDD" : corDe(t.cor)}">${esc(t.cor)}</b><div class="barra"><span style="width:${pct ?? 0}%;background:${barraDe(t.cor)};${baixo ? "box-shadow:0 0 8px #FF5A5A" : ""}"></span></div><span style="${baixo ? "color:#FF8A8A;font-weight:700" : ""}">${pct == null ? "?" : pct + "%"}</span></div>`;
+    })
+    .join("")}</div>`;
+}
+
+/* ------------------------------------------------------------ visão geral */
+function passaFiltro(p) {
+  switch (FILTRO) {
+    case "online": return p.online;
+    case "offline": return !p.online;
+    case "usb": return p.conexao === "usb";
+    case "rede": return p.conexao === "rede" || p.conexao === "compartilhada";
+    case "recarga": return p.precisa_recarga;
+    default: return true;
+  }
+}
+
+function renderGeral() {
+  const e = ESTADO;
+  const r = e.resumo;
+  $("#k-total").textContent = r.total;
+  $("#k-total-d").textContent = `${r.online} online · ${r.total - r.online} offline`;
+  $("#k-dia").textContent = num(r.paginas.dia);
+  $("#k-dia-d").textContent = `semana ${num(r.paginas.semana)} · mês ${num(r.paginas.mes)}`;
+  $("#k-erro").textContent = r.erros_dia;
+  $("#k-rec").textContent = r.recarga;
+
+  const al = [];
+  if (e.log_ativo === false) {
+    al.push(`<div class="alerta aviso"><b>Registro de impressões desligado.</b><span>Sem ele o contador não funciona.</span><a href="#" data-ir="sobre" style="margin-left:auto;font-weight:700">Ligar agora</a></div>`);
+  }
+  for (const a of e.alertas) {
+    const titulo = { recarga: "Recarga necessária", erro: "Erro", offline: "Offline" }[a.nivel] || "";
+    al.push(`<div class="alerta ${a.nivel}"><b>${titulo}</b><span>${esc(a.texto)}</span>${a.tinta ? `<span class="tag-tinta">tinta ${esc(a.tinta)}</span>` : ""}<a href="#" data-abrir="${esc(a.impressora)}" style="margin-left:auto;font-weight:700">Abrir</a></div>`);
+  }
+  $("#alertas").innerHTML = al.join("");
+
+  const lista = e.impressoras.filter(passaFiltro);
+  if (!e.impressoras.length) {
+    $("#grade").innerHTML = `<div class="vazio vidro">Nenhuma impressora encontrada neste computador.</div>`;
+    return;
+  }
+  if (!lista.length) {
+    $("#grade").innerHTML = `<div class="vazio vidro">Nenhuma impressora neste filtro.</div>`;
+    return;
+  }
+  $("#grade").innerHTML = lista
+    .map((p) => `
+    <button class="tile vidro" data-abrir="${esc(p.nome)}">
+      <div class="linha">${statusHtml(p)}${p.tipo_tinta ? `<span class="tag-tinta">${esc(p.tipo_tinta)}</span>` : ""}</div>
+      <div><div class="nome-imp">${esc(p.apelido || p.nome)}</div>${p.apelido ? `<div class="apelido">${esc(p.nome)}</div>` : ""}</div>
+      <div><span class="conex">${conexaoTexto(p)}</span></div>
+      <div class="icone3d">${icone3d(p)}</div>
+      ${tanquesHtml(p)}
+      <div class="cont">
+        <div><div class="n">${num(p.contagens.dia.paginas)}</div><div class="r">hoje</div></div>
+        <div><div class="n">${num(p.contagens.semana.paginas)}</div><div class="r">semana</div></div>
+        <div><div class="n">${num(p.contagens.mes.paginas)}</div><div class="r">mês</div></div>
+      </div>
+    </button>`)
+    .join("");
+}
+
+/* ------------------------------------------------------------ detalhe */
+function abrirDetalhe(nome) {
+  const p = ESTADO.impressoras.find((x) => x.nome === nome);
+  if (!p) return;
+  const c = p.contagens;
+  const fila = (p.fila || []).length
+    ? `<table class="t"><thead><tr><th>Documento</th><th>Usuário</th><th class="num">Páginas</th><th>Status</th></tr></thead><tbody>${p.fila
+        .map((j) => `<tr><td>${esc(j.documento)}</td><td>${esc(j.usuario)}</td><td class="num">${j.paginas}</td><td class="${j.erro ? "err" : ""}">${esc(j.status)}</td></tr>`)
+        .join("")}</tbody></table>`
+    : `<div class="sem-tinta">Fila vazia.</div>`;
+  $("#dlg-corpo").innerHTML = `
+    <div class="linha"><div><h1 style="font-size:24px">${esc(p.apelido || p.nome)}</h1>${p.apelido ? `<div class="apelido">${esc(p.nome)}</div>` : ""}</div>${statusHtml(p)}</div>
+    <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center">
+      <div class="icone3d">${icone3d(p)}</div>
+      <div style="flex:1;min-width:240px">${tanquesHtml(p)}</div>
+    </div>
+    <div class="info">
+      <div><small>Conexão</small><span>${p.conexao === "usb" ? "USB" : p.conexao === "rede" ? "Rede" : esc(p.conexao)}</span></div>
+      <div><small>${p.conexao === "usb" ? "Porta USB" : "IP / porta"}</small><span>${esc(p.ip || p.porta)}</span></div>
+      <div><small>Driver</small><span>${esc(p.driver)}</span></div>
+      <div><small>Status no Windows</small><span>${esc((p.textos || []).join(", "))}</span></div>
+      <div><small>Tipo de tinta</small><span>${esc(p.tipo_tinta || "não informado")}</span></div>
+      <div><small>Alerta de recarga</small><span>abaixo de ${p.alerta_min}%</span></div>
+      ${p.contador_interno != null ? `<div><small>Contador da impressora</small><span>${num(p.contador_interno)} páginas</span></div>` : ""}
+      ${p.modelo_rede ? `<div><small>Modelo (rede)</small><span>${esc(p.modelo_rede)}</span></div>` : ""}
+    </div>
+    <table class="t"><thead><tr><th></th><th class="num">Hoje</th><th class="num">Semana</th><th class="num">Mês</th></tr></thead><tbody>
+      <tr><td>Páginas impressas</td><td class="num">${num(c.dia.paginas)}</td><td class="num">${num(c.semana.paginas)}</td><td class="num">${num(c.mes.paginas)}</td></tr>
+      <tr><td>Trabalhos</td><td class="num">${num(c.dia.trabalhos)}</td><td class="num">${num(c.semana.trabalhos)}</td><td class="num">${num(c.mes.trabalhos)}</td></tr>
+      <tr><td>Com erro</td><td class="num err">${c.dia.erros}</td><td class="num err">${c.semana.erros}</td><td class="num err">${c.mes.erros}</td></tr>
+      <tr><td>Cancelados</td><td class="num">${c.dia.cancelados}</td><td class="num">${c.semana.cancelados}</td><td class="num">${c.mes.cancelados}</td></tr>
+    </tbody></table>
+    <div><h2>Fila agora</h2>${fila}</div>
+    <div class="acoes">
+      <button class="btn cheio" id="d-teste">Imprimir página de teste do Windows</button>
+      <button class="btn" id="d-config">Configurar</button>
+      <button class="btn" id="d-hist">Ver impressões</button>
+      <button class="btn" id="d-fechar" style="margin-left:auto">Fechar</button>
+    </div>`;
+  $("#d-fechar").onclick = () => $("#dlg").close();
+  $("#d-config").onclick = () => { $("#dlg").close(); irPara("config"); setTimeout(() => document.getElementById("cfg-" + cssId(p.nome))?.scrollIntoView({ behavior: "smooth" }), 50); };
+  $("#d-hist").onclick = () => { $("#dlg").close(); $("#sel-imp").value = p.nome; irPara("impressoes"); };
+  $("#d-teste").onclick = async () => {
+    if (!confirmarTeste(p)) return;
+    try { await api("/api/teste", { impressora: p.nome }); toast("Página de teste enviada"); } catch (err) { toast("Não deu: " + err.message); }
+  };
+  $("#dlg").showModal();
+}
+
+function confirmarTeste(p) {
+  // Confirmação dentro da própria janela, sem diálogo do navegador.
+  const b = $("#d-teste");
+  if (b.dataset.confirma) { delete b.dataset.confirma; b.textContent = "Imprimir página de teste do Windows"; return true; }
+  b.dataset.confirma = "1";
+  b.textContent = "Clique de novo para confirmar";
+  setTimeout(() => { if (b.dataset.confirma) { delete b.dataset.confirma; b.textContent = "Imprimir página de teste do Windows"; } }, 4000);
+  return false;
+}
+
+const cssId = (s) => s.replace(/[^a-zA-Z0-9]/g, "_");
+
+/* ------------------------------------------------------------ impressões */
+async function renderImpressoes() {
+  const e = ESTADO;
+  const sel = $("#sel-imp");
+  const atual = sel.value;
+  sel.innerHTML = `<option value="">Todas</option>` + e.impressoras.map((p) => `<option value="${esc(p.nome)}">${esc(p.apelido || p.nome)}</option>`).join("");
+  sel.value = atual;
+  $("#tab-cont tbody").innerHTML = e.impressoras
+    .map((p) => {
+      const c = p.contagens;
+      return `<tr><td>${esc(p.apelido || p.nome)}</td><td class="num">${num(c.dia.paginas)}</td><td class="num">${num(c.semana.paginas)}</td><td class="num">${num(c.mes.paginas)}</td><td class="num">${num(c.mes.trabalhos)}</td><td class="num ${c.mes.erros + c.mes.cancelados ? "err" : ""}">${c.mes.erros + c.mes.cancelados}</td></tr>`;
+    })
+    .join("") || `<tr><td colspan="6">Nenhuma impressora.</td></tr>`;
+
+  const h = await api("/api/historico?dias=30&impressora=" + encodeURIComponent(sel.value || ""));
+  const mapa = Object.fromEntries(h.por_dia.map((d) => [d.dia, d]));
+  const dias = [];
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date(); d.setDate(d.getDate() - i);
+    const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    dias.push({ k, rot: String(d.getDate()), v: mapa[k]?.paginas || 0 });
+  }
+  const max = Math.max(1, ...dias.map((d) => d.v));
+  $("#grafico").innerHTML = dias.map((d) => `<div class="col" title="${d.k.split("-").reverse().join("/")}: ${d.v} páginas"><span style="height:${Math.round((d.v / max) * 120)}px"></span><small>${d.rot}</small></div>`).join("");
+
+  const nomes = Object.fromEntries(e.impressoras.map((p) => [p.nome, p.apelido || p.nome]));
+  $("#tab-rec tbody").innerHTML = h.recentes
+    .map((r) => {
+      const quando = new Date(r.quando + "Z").toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+      const res = { impresso: "Impresso", erro: "Erro", cancelado: "Cancelado" }[r.tipo];
+      return `<tr><td>${quando}</td><td>${esc(nomes[r.impressora] || r.impressora)}</td><td>${esc(r.documento)}</td><td>${esc(r.usuario)}</td><td class="num">${r.paginas || ""}</td><td class="${r.tipo !== "impresso" ? "err" : ""}">${res}</td></tr>`;
+    })
+    .join("") || `<tr><td colspan="6">Ainda não há impressões registradas.</td></tr>`;
+}
+
+/* ------------------------------------------------------------ config */
+let configDesenhada = false;
+function renderConfig(forcar) {
+  if (configDesenhada && !forcar) return; // não apaga o que a pessoa está digitando
+  configDesenhada = true;
+  $("#lista-config").innerHTML = ESTADO.impressoras
+    .map((p) => `
+    <form class="vidro painel" id="cfg-${cssId(p.nome)}" data-nome="${esc(p.nome)}">
+      <h2>${esc(p.nome)}</h2>
+      <div class="form">
+        <label>Apelido<input name="apelido" value="${esc(p.apelido)}" placeholder="ex.: Epson do balcão"></label>
+        <label>Tipo de tinta<input name="tipo_tinta" value="${esc(p.tipo_tinta)}" placeholder="ex.: pigmentada, corante, sublimática" list="tintas"></label>
+        <label>Alerta de recarga (%)<input name="alerta_min" type="number" min="0" max="100" value="${p.alerta_min}"></label>
+        ${p.conexao === "rede" ? `<label>IP da impressora<input name="ip" value="${esc(p.ip || "")}" placeholder="192.168.0.25"></label>` : ""}
+        <button class="btn cheio" type="submit">Salvar</button>
+      </div>
+    </form>`)
+    .join("") + `<datalist id="tintas"><option value="Corante (dye)"><option value="Pigmentada"><option value="Sublimática"><option value="Toner"><option value="Pigmentada (preto) + corante (cores)"></datalist>`;
+  document.querySelectorAll("#lista-config form").forEach((f) => {
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const dados = Object.fromEntries(new FormData(f));
+      dados.impressora = f.dataset.nome;
+      try {
+        await api("/api/config", dados);
+        toast("Salvo");
+        await carregar();
+      } catch (err) { toast("Erro ao salvar: " + err.message); }
+    };
+  });
+}
+
+/* ------------------------------------------------------------ diagnóstico */
+function renderSobre() {
+  const e = ESTADO;
+  const log = e.log_ativo === true ? "Ligado" : e.log_ativo === false ? "Desligado" : "Não foi possível verificar";
+  $("#diag").innerHTML = `
+    <div><small>Versão</small><span>${esc(VERSAO)}</span></div>
+    <div><small>Computador</small><span>${esc(e.computador)}</span></div>
+    <div><small>Última leitura</small><span>${esc(e.ultima_leitura)}</span></div>
+    <div><small>Registro de impressões</small><span>${log}</span></div>
+    ${e.ultimo_erro ? `<div style="grid-column:1/-1"><small>Último erro do coletor</small><span>${esc(e.ultimo_erro)}</span></div>` : ""}`;
+  $("#log-txt").textContent =
+    e.log_ativo === true
+      ? "O Windows está registrando cada impressão. É daqui que vem a contagem por impressora."
+      : "O Windows vem com esse registro desligado. O instalador já liga; se estiver desligado, clique abaixo e aceite o pedido de administrador.";
+  $("#btn-log").classList.toggle("hidden", e.log_ativo === true);
+}
+
+/* ------------------------------------------------------------ navegação */
+function irPara(tela) {
+  TELA = tela;
+  document.querySelectorAll(".tela").forEach((s) => s.classList.toggle("hidden", s.id !== "tela-" + tela));
+  document.querySelectorAll("nav button").forEach((b) => {
+    if (b.dataset.tela === tela) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
+  render();
+}
+
+function render() {
+  if (!ESTADO) return;
+  $("#col-pc").textContent = `${ESTADO.computador} · leitura ${ESTADO.ultima_leitura || "—"}`;
+  if (TELA === "geral") renderGeral();
+  else if (TELA === "impressoes") renderImpressoes().catch(() => {});
+  else if (TELA === "config") renderConfig(false);
+  else if (TELA === "sobre") renderSobre();
+}
+
+async function carregar() {
+  try {
+    ESTADO = await api("/api/estado");
+    $("#col-tit").textContent = "Coletor ativo";
+    $("#col-luz").style.background = "#39E58C";
+    render();
+    if (!carregar.feito) {
+      carregar.feito = true;
+      const h = decodeURIComponent(location.hash.slice(1));
+      if (h.startsWith("detalhe:")) abrirDetalhe(h.slice(8));
+      else if (["geral", "impressoes", "config", "sobre"].includes(h)) irPara(h);
+    }
+  } catch (e) {
+    $("#col-tit").textContent = "Sem conexão com o coletor";
+    $("#col-luz").style.background = "#FF5A5A";
+  }
+}
+
+/* ------------------------------------------------------------ eventos */
+document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => { if (b.dataset.tela === "config") configDesenhada = false; irPara(b.dataset.tela); }));
+$("#filtros").onclick = (ev) => {
+  const b = ev.target.closest(".chip");
+  if (!b) return;
+  FILTRO = b.dataset.f;
+  document.querySelectorAll(".chip").forEach((c) => c.setAttribute("aria-pressed", String(c === b)));
+  renderGeral();
+};
+document.addEventListener("click", (ev) => {
+  const a = ev.target.closest("[data-abrir]");
+  if (a) { ev.preventDefault(); abrirDetalhe(a.dataset.abrir); return; }
+  const ir = ev.target.closest("[data-ir]");
+  if (ir) { ev.preventDefault(); irPara(ir.dataset.ir); }
+});
+$("#sel-imp").onchange = () => renderImpressoes();
+$("#btn-atualizar").onclick = async () => { await api("/api/atualizar", {}); toast("Lendo as impressoras…"); setTimeout(carregar, 2500); };
+$("#btn-log").onclick = async () => { try { await api("/api/ativar-log", {}); toast("Aceite o pedido do Windows"); setTimeout(carregar, 5000); } catch (e) { toast(e.message); } };
+$("#btn-sair").onclick = async () => { try { await api("/api/sair", {}); } catch (e) {} document.body.innerHTML = '<div class="vazio" style="padding-top:30vh">MB PrintCenter fechado. Pode fechar esta janela.</div>'; window.close(); };
+
+carregar();
+setInterval(carregar, 10000);
