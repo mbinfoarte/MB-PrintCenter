@@ -59,3 +59,14 @@ Cada envio para `main` roda o GitHub Actions em Windows: testes, diagnóstico re
 | `installer/mbprintcenter.iss` | Script do instalador |
 
 Fontes Inter e Orbitron embutidas sob a SIL Open Font License 1.1.
+
+## Manutenção Epson (v0.5)
+
+Tela **Manutenção**: lê e reseta a almofada de tinta das Epson que estão na base
+aberta (`mbprintcenter/dados/epson_modelos.json`, extraída do projeto
+[epson_print_conf](https://github.com/Ircama/epson_print_conf), licença EUPL-1.2,
+ver `mbprintcenter/dados/LICENCA-*`). Pela USB usa a biblioteca `epson-usb` (MIT);
+pela rede, SNMP. Antes de gravar salva um backup em
+`%LOCALAPPDATA%\MBPrintCenter\backups-eeprom`, confere cada gravação lendo de volta
+e permite desfazer. Modelos fora da base ficam bloqueados. Nada de Adjustment
+Program, Service Tool ou keygen no pacote.

@@ -28,7 +28,7 @@ def test_estado_com_falha_devolve_lista_do_windows(tmp_path, monkeypatch):
     e = c.estado()
     assert e["impressoras"], "deveria mostrar as impressoras mesmo com erro"
     assert any("falha de teste" in x for x in e["erros"])
-    assert len(e["todas_impressoras"]) == 6
+    assert len(e["todas_impressoras"]) == 7
 
 
 def test_get_com_excecao_responde_500_em_json(tmp_path, monkeypatch):
@@ -58,4 +58,4 @@ def test_get_com_excecao_responde_500_em_json(tmp_path, monkeypatch):
 def test_testar_http_percorre_o_caminho_da_tela(tmp_path):
     r = caminho_http(_coletor(tmp_path))
     assert r["pagina"]["status"] == 200
-    assert r["estado"]["status"] == 200 and r["estado"]["impressoras"] == 5
+    assert r["estado"]["status"] == 200 and r["estado"]["impressoras"] == 6

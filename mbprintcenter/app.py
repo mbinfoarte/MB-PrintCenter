@@ -26,6 +26,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
+from . import manutencao
 from .coletor import Coletor
 from .store import Store, pasta_dados
 
@@ -111,6 +112,8 @@ def criar_handler(app: App):
                 return self._json({"erro": "token"}, 403)
             if url.path == "/api/estado":
                 return self._json(app.coletor.estado())
+            if url.path == "/api/manutencao":
+                return self._json({"impressoras": app.coletor.manutencao_lista(), "modelos_na_base": len(manutencao.modelos())})
             if url.path == "/api/historico":
                 imp = (q.get("impressora") or [None])[0]
                 dias = int((q.get("dias") or ["30"])[0])
@@ -178,6 +181,18 @@ def criar_handler(app: App):
                 if url.path == "/api/salvar-diagnostico":
                     caminho = salvar_diagnostico(app.coletor, str(corpo.get("impressora") or ""))
                     return self._json({"ok": True, "arquivo": str(caminho)})
+                if url.path in ("/api/manut/ler", "/api/manut/resetar", "/api/manut/restaurar"):
+                    nome = str(corpo.get("impressora") or "")
+                    try:
+                        if url.path == "/api/manut/ler":
+                            return self._json(app.coletor.manutencao_ler(nome))
+                        if url.path == "/api/manut/resetar":
+                            if str(corpo.get("confirmacao") or "").strip().upper() != "RESETAR":
+                                return self._json({"erro": "digite RESETAR para confirmar"}, 400)
+                            return self._json(app.coletor.manutencao_resetar(nome))
+                        return self._json(app.coletor.manutencao_restaurar(nome, str(corpo.get("arquivo") or "")))
+                    except (ValueError, RuntimeError, ConnectionError, OSError) as e:
+                        return self._json({"ok": False, "erro": str(e)}, 400)
                 if url.path == "/api/ativar-log":
                     app.coletor.fonte.ativar_log()
                     return self._json({"ok": True})

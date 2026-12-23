@@ -64,7 +64,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --clean --noconsole --name MBPrintCenter
           --icon assets/icone.ico
-          --add-data "mbprintcenter/web;mbprintcenter/web"
+          --add-data "mbprintcenter/web;mbprintcenter/web" --add-data "mbprintcenter/dados;mbprintcenter/dados"
           --add-data "assets;assets"
           --collect-submodules epson_usb
           --collect-all webview

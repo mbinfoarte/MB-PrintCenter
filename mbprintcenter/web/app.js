@@ -249,12 +249,13 @@ function abrirDetalhe(nome) {
         ${p.conexao === "usb" ? `<button class="btn" id="d-ler">Ler tinta agora</button>` : ""}
         <button class="btn" id="d-recarga">Recarga feita</button>
         <button class="btn" id="d-almofada">Reset da almofada feito</button>
+        <button class="btn" id="d-manut">Manutenção / reset</button>
         <button class="btn" id="d-diag">Salvar diagnóstico</button>
       </div>
       ${!p.limite_almofada && !p.rendimento_preto && !p.rendimento_cor ? `<div class="nota-tinta">Em Configurar, informe o limite da almofada e o rendimento do tanque para ver as barras.</div>` : ""}
       ${p.recarga_em ? `<div class="nota-tinta">Última recarga marcada: ${dataLocal(p.recarga_em)}</div>` : ""}
       ${p.almofada_em ? `<div class="nota-tinta">Último reset da almofada: ${dataLocal(p.almofada_em)}</div>` : ""}
-      <div class="nota-tinta">"Reset da almofada feito" só registra a data e zera a barra aqui. O reset na impressora é feito com a ferramenta de manutenção da marca.</div>
+      <div class="nota-tinta">"Reset da almofada feito" só registra a data e zera a barra aqui. Para resetar a impressora de verdade, use Manutenção / reset.</div>
     </div>
     <div><h2>Fila agora</h2>${fila}</div>
     <div class="acoes">
@@ -278,6 +279,7 @@ function abrirDetalhe(nome) {
     try { const r = await api("/api/ler-tinta", { impressora: p.nome }); toast(r.erro ? "Não deu: " + r.erro.slice(0, 80) : "Tinta lida"); } catch (e) { toast(e.message); }
     await recarregarDetalhe(p.nome);
   };
+  $("#d-manut").onclick = () => { $("#dlg").close(); MANUT = null; irPara("manutencao"); };
   $("#d-diag").onclick = async () => {
     try { const r = await api("/api/salvar-diagnostico", { impressora: p.nome }); toast("Salvo: " + r.arquivo.split(/[\\/]/).pop()); } catch (e) { toast(e.message); }
   };
@@ -412,6 +414,101 @@ function renderSemDriver() {
     .join("") + `<p class="desc">No site, procure pelo modelo acima, baixe o driver oficial e instale. Depois de instalar, a impressora aparece na Visão geral.</p>`;
 }
 
+/* ------------------------------------------------------------ manutenção */
+let MANUT = null;
+const LEITURAS = {};
+
+async function carregarManut() {
+  MANUT = { impressoras: [] };
+  $("#lista-manut").innerHTML = `<div class="vazio vidro">Lendo as impressoras…</div>`;
+  try { MANUT = await api("/api/manutencao"); } catch (e) { $("#lista-manut").innerHTML = `<div class="vazio vidro err">${esc(e.message)}</div>`; return; }
+  renderManut();
+}
+
+function barraAlmofada(a) {
+  if (a.percentual == null) return `<div class="nota-tinta err">${esc(a.nome)}: ${esc(a.erro || "sem leitura")}</div>`;
+  const pc = Math.max(0, Math.min(100, a.percentual));
+  const cor = pc >= 90 ? "#FF5A5A" : pc >= 70 ? "#FFB020" : "#39E58C";
+  return `<div class="almofada"><div class="linha"><span>${esc(a.nome)}</span><span style="color:${cor};font-weight:700">${a.percentual}%</span></div>
+    <div class="barra grossa"><span style="width:${pc}%;background:linear-gradient(90deg,#39E58C,${cor});box-shadow:0 0 8px ${cor}"></span></div></div>`;
+}
+
+function renderManut() {
+  const lista = MANUT.impressoras || [];
+  if (!lista.length) { $("#lista-manut").innerHTML = `<div class="vazio vidro">Nenhuma impressora encontrada.</div>`; return; }
+  $("#lista-manut").innerHTML = lista.map((p) => {
+    const id = cssId(p.nome);
+    const l = LEITURAS[p.nome];
+    let situacao, acoes = "";
+    if (p.suportado && p.canal) {
+      situacao = `<span style="color:#39E58C">Reset disponível</span> · modelo ${esc(p.modelo)} · pela ${p.canal === "usb" ? "USB" : "rede"}`;
+      acoes = `<button class="btn" data-manut-ler="${esc(p.nome)}">Ler almofada</button>
+        <button class="btn cheio" data-manut-reset="${esc(p.nome)}">Resetar almofada</button>`;
+    } else if (p.suportado) {
+      situacao = `Modelo ${esc(p.modelo)} tem reset, mas a impressora não está ligada (USB desligado ou sem IP).`;
+    } else if (p.epson) {
+      situacao = `${esc(p.codigo || "Modelo")} ainda não tem dados abertos confirmados. Use a ferramenta da Epson para este modelo.`;
+    } else {
+      situacao = `Não é Epson: reset pela ferramenta da marca.`;
+    }
+    const backups = (p.backups || []).map((b) => `<option value="${esc(b.arquivo)}">${esc(dataLocal(b.quando))} · ${esc(b.modelo || "")}</option>`).join("");
+    return `<div class="vidro painel" style="display:flex;flex-direction:column;gap:10px" id="manut-${id}">
+      <div class="linha"><div><div class="nome-imp">${esc(p.apelido || p.nome)}</div><div class="apelido">${esc(p.driver)}</div></div>
+      <div class="acoes">${acoes}</div></div>
+      <div class="nota-tinta">${situacao}${p.fila ? ` · <span class="err">${p.fila} trabalho(s) na fila: espere terminar</span>` : ""}</div>
+      ${l ? `${l.serie ? `<div class="nota-tinta">Série: ${esc(l.serie)}</div>` : ""}${(l.almofadas || []).map(barraAlmofada).join("")}` : ""}
+      ${l && l.msg ? `<div class="nota-tinta ${l.okMsg ? "" : "err"}">${esc(l.msg)}</div>` : ""}
+      <div class="hidden" data-manut-conf="${esc(p.nome)}" style="display:flex;flex-direction:column;gap:8px">
+        <div class="nota-tinta err">Só resete se a almofada foi trocada ou limpa: com ela cheia a tinta pode vazar. O programa salva um backup da memória antes.</div>
+        <div class="linha"><input placeholder="Digite RESETAR" data-manut-txt="${esc(p.nome)}" style="max-width:220px"><button class="btn cheio" data-manut-ok="${esc(p.nome)}">Confirmar reset</button><button class="btn" data-manut-cancela="${esc(p.nome)}">Cancelar</button></div>
+      </div>
+      ${backups && p.suportado && p.canal ? `<div class="linha"><select data-manut-sel="${esc(p.nome)}">${backups}</select><button class="btn" data-manut-desfazer="${esc(p.nome)}">Desfazer (voltar ao backup)</button></div>` : ""}
+    </div>`;
+  }).join("");
+  $("#manut-rodape").textContent = `Base aberta com ${MANUT.modelos_na_base || 0} modelos Epson (projeto epson_print_conf, licença EUPL-1.2). Antes de cada reset o programa salva um backup da memória da impressora.`;
+}
+
+async function manutAcao(nome, caminho, corpo, msgOk) {
+  const caixa = document.getElementById("manut-" + cssId(nome));
+  caixa?.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  toast("Falando com a impressora…");
+  try {
+    const r = await api(caminho, { impressora: nome, ...corpo });
+    LEITURAS[nome] = { ...(LEITURAS[nome] || {}), ...(r.almofadas ? { almofadas: r.almofadas, serie: r.serie } : {}), ...(r.depois ? { almofadas: r.depois } : {}) };
+    if (r.ok === false) LEITURAS[nome].msg = r.erro + (r.backup ? " Backup: " + r.backup : ""), LEITURAS[nome].okMsg = false;
+    else if (msgOk) LEITURAS[nome].msg = msgOk(r), LEITURAS[nome].okMsg = true;
+  } catch (e) {
+    LEITURAS[nome] = { ...(LEITURAS[nome] || {}), msg: e.message, okMsg: false };
+  }
+  try { MANUT = await api("/api/manutencao"); } catch (e) {}
+  renderManut();
+}
+
+document.addEventListener("click", (ev) => {
+  const ler = ev.target.closest("[data-manut-ler]");
+  if (ler) return manutAcao(ler.dataset.manutLer, "/api/manut/ler", {}, () => "Leitura feita.");
+  const sel = (attr, nome) => document.querySelector(`[${attr}="${CSS.escape(nome)}"]`);
+  const rs = ev.target.closest("[data-manut-reset]");
+  if (rs) { const c = sel("data-manut-conf", rs.dataset.manutReset); c.classList.toggle("hidden"); c.querySelector("input").focus(); return; }
+  const can = ev.target.closest("[data-manut-cancela]");
+  if (can) { sel("data-manut-conf", can.dataset.manutCancela).classList.add("hidden"); return; }
+  const ok = ev.target.closest("[data-manut-ok]");
+  if (ok) {
+    const nome = ok.dataset.manutOk;
+    const txt = sel("data-manut-txt", nome).value;
+    if (txt.trim().toUpperCase() !== "RESETAR") { toast("Digite RESETAR para confirmar"); return; }
+    return manutAcao(nome, "/api/manut/resetar", { confirmacao: txt }, (r) => `Reset concluído e conferido. Desligue e ligue a impressora. Backup salvo em ${r.backup}`);
+  }
+  const df = ev.target.closest("[data-manut-desfazer]");
+  if (df) {
+    const nome = df.dataset.manutDesfazer;
+    const s = sel("data-manut-sel", nome);
+    if (!s) return;
+    if (!df.dataset.confirma) { df.dataset.confirma = "1"; df.textContent = "Clique de novo para voltar ao backup"; setTimeout(() => { delete df.dataset.confirma; df.textContent = "Desfazer (voltar ao backup)"; }, 4000); return; }
+    return manutAcao(nome, "/api/manut/restaurar", { arquivo: s.value }, (r) => `Backup restaurado (${r.escritas} célula(s) gravada(s)).`);
+  }
+});
+
 /* ------------------------------------------------------------ diagnóstico */
 function renderSobre() {
   const e = ESTADO;
@@ -464,6 +561,7 @@ function renderTela() {
   else if (TELA === "config") renderConfig(false);
   else if (TELA === "sobre") renderSobre();
   else if (TELA === "semdriver") renderSemDriver();
+  else if (TELA === "manutencao" && !MANUT) carregarManut();
 }
 
 async function carregar() {
@@ -476,7 +574,7 @@ async function carregar() {
       carregar.feito = true;
       const h = decodeURIComponent(location.hash.slice(1));
       if (h.startsWith("detalhe:")) abrirDetalhe(h.slice(8));
-      else if (["geral", "impressoes", "config", "sobre", "semdriver"].includes(h)) irPara(h);
+      else if (["geral", "impressoes", "config", "sobre", "semdriver", "manutencao"].includes(h)) irPara(h);
     }
   } catch (e) {
     $("#erro-tela").classList.remove("hidden");
@@ -487,7 +585,7 @@ async function carregar() {
 }
 
 /* ------------------------------------------------------------ eventos */
-document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => { if (b.dataset.tela === "config") configDesenhada = false; irPara(b.dataset.tela); }));
+document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => { if (b.dataset.tela === "config") configDesenhada = false; if (b.dataset.tela === "manutencao") MANUT = null; irPara(b.dataset.tela); }));
 $("#filtros").onclick = (ev) => {
   const b = ev.target.closest(".chip");
   if (!b) return;
@@ -502,6 +600,7 @@ document.addEventListener("click", (ev) => {
   if (ir) { ev.preventDefault(); irPara(ir.dataset.ir); }
 });
 $("#sel-imp").onchange = () => renderImpressoes();
+$("#btn-manut-atualizar").onclick = () => carregarManut();
 $("#btn-atualizar").onclick = async () => { await api("/api/atualizar", {}); toast("Lendo as impressoras…"); setTimeout(carregar, 2500); };
 $("#btn-log").onclick = async () => { try { await api("/api/ativar-log", {}); toast("Aceite o pedido do Windows"); setTimeout(carregar, 5000); } catch (e) { toast(e.message); } };
 $("#btn-diag-geral").onclick = async () => {

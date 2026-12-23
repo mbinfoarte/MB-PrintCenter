@@ -12,11 +12,13 @@ _IMPRESSORAS = [
     {"nome": "EPSON WF-C5710 Series", "porta": "IP_192.168.0.25", "driver": "EPSON WF-C5710 Series", "conexao": "rede", "ip": "192.168.0.25"},
     {"nome": "Canon G3110 series", "porta": "USB002", "driver": "Canon G3010 series", "conexao": "usb", "ip": None},
     {"nome": "KONICA MINOLTA bizhub C258", "porta": "192.168.0.40", "driver": "KONICA MINOLTA C368SeriesPCL", "conexao": "rede", "ip": "192.168.0.40"},
+    {"nome": "EPSON L4160 Series", "porta": "IP_192.168.0.30", "driver": "EPSON L4160 Series", "conexao": "rede", "ip": "192.168.0.30"},
     {"nome": "Canon TM-200", "porta": "WSD-6f1c", "driver": "Canon TM-200", "conexao": "rede", "ip": "192.168.0.51"},
 ]
 
 _TINTAS = {
     "192.168.0.25": [("Black Ink", 64), ("Cyan Ink", 41), ("Magenta Ink", 17), ("Yellow Ink", 72)],
+    "192.168.0.30": [("Black Ink", 48), ("Cyan Ink", 66), ("Magenta Ink", 52), ("Yellow Ink", 39)],
     "192.168.0.40": [("Black Toner", 55), ("Cyan Toner", 80), ("Magenta Toner", 33), ("Yellow Toner", 12)],
 }
 
@@ -129,6 +131,11 @@ class FonteDemo:
     def pagina_teste(self, nome):
         pass
 
+    def conexao_manutencao(self, impressora, dispositivo_usb, cfg, ip, comunidade):
+        if "L4160" not in impressora.get("nome", ""):
+            raise ConnectionError("sem resposta (demonstração)")
+        return EepromDemo.compartilhada()
+
     def ativar_log(self):
         pass
 
@@ -142,3 +149,32 @@ def configurar_demo(store) -> None:
     store.salvar_config("Canon G3110 series", {"tipo_tinta": "Pigmentada (preto) + corante (cores)", "ml_tanque": "135 ml preto · 70 ml cores", "rendimento_preto": 6000, "rendimento_cor": 7000, "limite_almofada": 5000})
     store.marcar("Canon G3110 series", "recarga_em", datetime.now().astimezone() - timedelta(days=30))
     store.salvar_config("EPSON WF-C5710 Series", {"tipo_tinta": "Pigmentada", "ip": "192.168.0.25"})
+
+
+class EepromDemo:
+    """Memória falsa de uma L4160 para a tela Manutenção no modo demonstração."""
+
+    _inst = None
+
+    @classmethod
+    def compartilhada(cls):
+        if cls._inst is None:
+            cls._inst = cls()
+        return cls._inst
+
+    def __init__(self):
+        self.mem = {a: 0 for a in range(0x800)}
+        # almofada principal ~87%, sem margem ~40%
+        self.mem.update({48: 0x16, 49: 0x25, 47: 0x00, 50: 0x8C, 51: 0x02, 54: 0x5E, 55: 0x5E})
+        for i, ch in enumerate("X5NA012345"):
+            self.mem[1604 + i] = ord(ch)
+
+    def ler(self, addr):
+        return self.mem.get(addr)
+
+    def gravar(self, addr, valor):
+        self.mem[addr] = valor
+        return True
+
+    def fechar(self):
+        pass

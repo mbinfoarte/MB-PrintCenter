@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-from . import snmp, spooler_events, tinta_usb, usb_devices, windows_printers
+from . import manutencao, snmp, spooler_events, tinta_usb, usb_devices, windows_printers
 from .store import Store
 
 INTERVALO = 30  # segundos entre leituras do spooler/eventos
@@ -155,8 +155,13 @@ class Coletor:
                 continue
             if not forcar and agora - self._ultima_tinta_usb.get(p["nome"], -1e9) < INTERVALO_TINTA_USB:
                 continue
-            self._ultima_tinta_usb[p["nome"]] = agora
-            r = self.fonte.tinta_usb(d["caminho"])
+            if not manutencao.LOCK_USB.acquire(timeout=1):
+                continue  # a tela Manutenção está usando o canal USB
+            try:
+                self._ultima_tinta_usb[p["nome"]] = agora
+                r = self.fonte.tinta_usb(d["caminho"])
+            finally:
+                manutencao.LOCK_USB.release()
             r["lido_em"] = datetime.now().strftime("%d/%m %H:%M")
             with self._lock:
                 antigo = self._usb_tinta.get(p["nome"])
@@ -199,6 +204,94 @@ class Coletor:
                     resultados[nome] = r
         with self._lock:
             self._rede = resultados
+
+    # ------------------------------------------------------- manutenção
+    def manutencao_lista(self) -> list[dict]:
+        with self._lock:
+            impressoras = [dict(p) for p in self._impressoras]
+            usb = list(self._usb or [])
+        cfg = self.store.configs()
+        out = []
+        for p in impressoras:
+            d = next((x for x in usb if (x.get("porta") or "").upper() == (p.get("porta") or "").upper()), None)
+            modelo_usb = " ".join(x for x in ((d or {}).get("fabricante"), (d or {}).get("modelo")) if x)
+            textos = (p.get("driver") or "", p.get("nome") or "", modelo_usb)
+            modelo = manutencao.achar_modelo(*textos)
+            epson = any("EPSON" in (t or "").upper() for t in textos) or (d or {}).get("vid") == 0x04B8
+            ip = (cfg.get(p["nome"], {}).get("ip") or p.get("ip") or "").strip()
+            canal = "usb" if (p.get("conexao") == "usb" and d) else ("rede" if p.get("conexao") == "rede" and ip else "")
+            out.append({
+                "nome": p["nome"],
+                "apelido": cfg.get(p["nome"], {}).get("apelido") or "",
+                "driver": p.get("driver") or "",
+                "conexao": p.get("conexao"),
+                "codigo": manutencao.codigo_do_modelo(*textos),
+                "modelo": modelo,
+                "epson": epson,
+                "suportado": bool(modelo),
+                "canal": canal,
+                "fila": int(p.get("trabalhos_na_fila") or 0),
+                "backups": manutencao.listar_backups(p["nome"])[:5],
+            })
+        return out
+
+    def _abrir_manutencao(self, nome: str):
+        item = next((x for x in self.manutencao_lista() if x["nome"] == nome), None)
+        if item is None:
+            raise ValueError("impressora desconhecida")
+        if not item["suportado"]:
+            raise ValueError("este modelo não está na base aberta de reset; use a ferramenta da marca")
+        if not item["canal"]:
+            raise ValueError("impressora sem caminho de comunicação (USB desligado ou sem IP)")
+        if item["fila"]:
+            raise ValueError("há trabalhos na fila desta impressora; espere terminar")
+        cfg = manutencao.modelos()[item["modelo"]]
+        with self._lock:
+            p = next((dict(x) for x in self._impressoras if x["nome"] == nome), {})
+            d = next((x for x in (self._usb or []) if (x.get("porta") or "").upper() == (p.get("porta") or "").upper()), None)
+        c = self.store.configs().get(nome, {})
+        ip = (c.get("ip") or p.get("ip") or "").strip()
+        con = self.fonte.conexao_manutencao(p, d if item["canal"] == "usb" else None, cfg, ip if item["canal"] == "rede" else "", c.get("comunidade") or "public")
+        return item, cfg, con
+
+    def _com_manutencao(self, nome: str, acao):
+        item, cfg, con = None, None, None
+        if not manutencao.LOCK_USB.acquire(timeout=20):
+            raise RuntimeError("o canal da impressora está ocupado; tente de novo")
+        try:
+            item, cfg, con = self._abrir_manutencao(nome)
+            r = acao(item, cfg, con)
+            r.setdefault("modelo", item["modelo"])
+            return r
+        finally:
+            if con is not None:
+                con.fechar()
+            manutencao.LOCK_USB.release()
+
+    def manutencao_ler(self, nome: str) -> dict:
+        return self._com_manutencao(nome, lambda item, cfg, con: {"ok": True, **manutencao.ler_tudo(con, cfg)})
+
+    def manutencao_resetar(self, nome: str) -> dict:
+        def acao(item, cfg, con):
+            r = manutencao.resetar(con, cfg, item["modelo"], nome)
+            log.warning("reset de almofada em %s (%s): %s", nome, item["modelo"], {k: r.get(k) for k in ("ok", "erro", "backup", "gravadas")})
+            if r.get("ok"):
+                self.store.marcar(nome, "almofada_em")
+            return r
+
+        return self._com_manutencao(nome, acao)
+
+    def manutencao_restaurar(self, nome: str, arquivo: str) -> dict:
+        validos = {b["arquivo"] for b in manutencao.listar_backups(nome)}
+        if arquivo not in validos:
+            raise ValueError("backup não encontrado para esta impressora")
+
+        def acao(item, cfg, con):
+            r = manutencao.restaurar(con, cfg, arquivo)
+            log.warning("restauração de backup em %s: %s", nome, r)
+            return r
+
+        return self._com_manutencao(nome, acao)
 
     # ----------------------------------------------------------- estado
     def estado(self) -> dict:
@@ -422,6 +515,13 @@ class FonteWindows:
 
     def pagina_teste(self, nome):
         windows_printers.imprimir_pagina_teste(nome)
+
+    def conexao_manutencao(self, impressora, dispositivo_usb, cfg, ip, comunidade):
+        if dispositivo_usb:
+            return manutencao.ConexaoUsb(dispositivo_usb["caminho"], cfg)
+        if ip:
+            return manutencao.ConexaoRede(ip, cfg, comunidade)
+        raise ConnectionError("sem USB e sem IP")
 
     def ativar_log(self):
         spooler_events.ativar_log()

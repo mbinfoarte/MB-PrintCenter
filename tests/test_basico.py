@@ -130,7 +130,7 @@ def test_coletor_demo(tmp_path):
     c = Coletor(store, FonteDemo())
     c.ler_uma_vez(forcar_rede=True)
     e = c.estado()
-    assert e["resumo"]["total"] == 5
+    assert e["resumo"]["total"] == 6
     assert any(a["nivel"] == "recarga" for a in e["alertas"])
     wf = next(p for p in e["impressoras"] if p["nome"].startswith("EPSON WF"))
     assert {t["cor"] for t in wf["tintas"]} == {"K", "C", "M", "Y"}

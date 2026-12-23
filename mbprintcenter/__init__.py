@@ -1,3 +1,3 @@
 """MB PrintCenter: gerenciador de impressoras da loja."""
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
