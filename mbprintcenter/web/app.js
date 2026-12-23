@@ -247,13 +247,14 @@ function abrirDetalhe(nome) {
       ${p.leitura_usb ? `<div class="nota-tinta">Leitura pela USB: ${p.leitura_usb.erro ? `<span class="err">falhou (${esc(p.leitura_usb.erro).slice(0, 160)})</span>` : "ok"}${p.leitura_usb.lido_em ? " · " + esc(p.leitura_usb.lido_em) : ""}</div>` : ""}
       <div class="acoes">
         ${p.conexao === "usb" ? `<button class="btn" id="d-ler">Ler tinta agora</button>` : ""}
-        ${p.rendimento_preto || p.rendimento_cor ? `<button class="btn" id="d-recarga">Recarga feita</button>` : ""}
-        ${p.limite_almofada ? `<button class="btn" id="d-almofada">Reset da almofada feito</button>` : ""}
+        <button class="btn" id="d-recarga">Recarga feita</button>
+        <button class="btn" id="d-almofada">Reset da almofada feito</button>
         <button class="btn" id="d-diag">Salvar diagnóstico</button>
       </div>
       ${!p.limite_almofada && !p.rendimento_preto && !p.rendimento_cor ? `<div class="nota-tinta">Em Configurar, informe o limite da almofada e o rendimento do tanque para ver as barras.</div>` : ""}
       ${p.recarga_em ? `<div class="nota-tinta">Última recarga marcada: ${dataLocal(p.recarga_em)}</div>` : ""}
       ${p.almofada_em ? `<div class="nota-tinta">Último reset da almofada: ${dataLocal(p.almofada_em)}</div>` : ""}
+      <div class="nota-tinta">"Reset da almofada feito" só registra a data e zera a barra aqui. O reset na impressora é feito com a ferramenta de manutenção da marca.</div>
     </div>
     <div><h2>Fila agora</h2>${fila}</div>
     <div class="acoes">
